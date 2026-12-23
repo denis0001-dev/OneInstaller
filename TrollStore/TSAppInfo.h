@@ -51,6 +51,7 @@
 - (NSAttributedString*)detailedInfoDescription;
 //- (UIImage*)image;
 - (BOOL)isDebuggable;
+- (NSDictionary*)detailsInfo;
 - (void)log;
 
 @end

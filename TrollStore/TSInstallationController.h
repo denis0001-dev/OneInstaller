@@ -9,6 +9,14 @@
 
 + (void)handleAppInstallFromRemoteURL:(NSURL*)remoteURL completion:(void (^)(BOOL, NSError*))completion;
 
+// Simulator-only: give the IPA a fresh random bundle id, then run the exact
+// real-install flow (details alert -> Installing -> stored install).
++ (void)handleSimulatedInstallFromFile:(NSString*)pathToIPA;
+
+// Simulator-only one-tap install: generates a throwaway IPA and runs the
+// normal confirmation flow. No file picker.
++ (void)simulateInstall;
+
 + (void)installLdid;
 
 @end

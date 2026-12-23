@@ -26,15 +26,19 @@ final class TSAppsModel: ObservableObject {
     }
 
     func reload() {
-        let paths = (TSApplicationsManager.sharedInstance()!.installedAppPaths() as? [String]) ?? []
-        var infos: [TSAppInfo] = []
-        for path in paths {
-            let info = TSAppInfo(appBundlePath: path)!
-            info.sync_loadBasicInfo()
-            infos.append(info)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let paths = (TSApplicationsManager.sharedInstance()!.installedAppPaths() as? [String]) ?? []
+            var infos: [TSAppInfo] = []
+            for path in paths {
+                let info = TSAppInfo(appBundlePath: path)!
+                info.sync_loadBasicInfo()
+                infos.append(info)
+            }
+            DispatchQueue.main.async {
+                self.all = infos
+                self.applyFilter()
+            }
         }
-        all = infos
-        applyFilter()
     }
 
     func ensureIcon(_ appId: String) {
@@ -91,16 +95,19 @@ struct TSAppRow: View {
     }
 }
 
-struct TSApSheetItem: Identifiable {
+struct TSInstallConfirmItem: Identifiable {
+    let id = UUID()
+    let path: String
     let app: TSAppInfo
-    var id: String { app.bundleIdentifier() ?? app.bundlePath() ?? UUID().uuidString }
+}
+
+// Holds the confirm sheet across view rebuilds so it never vanishes on its own.
+final class TSInstallPresenter: ObservableObject {
+    @Published var confirm: TSInstallConfirmItem?
 }
 
 struct TSAppsView: View {
     @ObservedObject var model: TSAppsModel
-    @State private var sheetItem: TSApSheetItem?
-    @State private var showURLPrompt = false
-    @State private var urlText = ""
 
     var body: some View {
         Group {
@@ -113,13 +120,12 @@ struct TSAppsView: View {
             } else {
                 List(model.apps, id: \.self) { app in
                     TSAppRow(app: app, model: model)
-                        .contentShape(Rectangle())
-                        .onTapGesture { sheetItem = TSApSheetItem(app: app) }
+                        .modifier(TSAppRowActions(app: app, model: model))
                         .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) { confirmUninstall(app) } label: { Label("Uninstall", systemImage: "trash") }
+                            Button(role: .destructive) { TSAppActions.confirmUninstall(app) } label: { Label("Uninstall", systemImage: "trash") }
                         }
                 }
-                .listStyle(PlainListStyle())
+                .listStyle(.insetGrouped)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -128,16 +134,93 @@ struct TSAppsView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button { pickIPA() } label: { Label("Install IPA File", systemImage: "doc.badge.plus") }
+                    #if targetEnvironment(simulator)
+                    Button { TSInstallationController.simulateInstall() } label: { Label("Install Simulated IPA", systemImage: "shippingbox") }
+                    #endif
                     Button { showURLPrompt = true } label: { Label("Install from URL", systemImage: "link.badge.plus") }
                 } label: { Image(systemName: "plus") }
             }
         }
-        .modifier(TSAppActionSheet(item: $sheetItem))
         .alert("Install from URL", isPresented: $showURLPrompt) {
             TextField("URL", text: $urlText)
             Button("Install") { TSInstallationController.handleAppInstall(fromRemoteURL: URL(string: urlText), completion: nil) }
             Button("Cancel", role: .cancel) {}
         }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("TSInstallConfirmNotification"))) { note in
+            guard let path = note.userInfo?["path"] as? String, let info = TSAppInfo(ipaPath: path) else { return }
+            info.sync_loadBasicInfo()
+            presenter.confirm = TSInstallConfirmItem(path: path, app: info)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("TSInstallProgressNotification"))) { note in
+            installStatus = note.userInfo?["status"] as? String ?? ""
+        }
+        .sheet(item: $presenter.confirm) { item in
+            NavigationStack {
+                ZStack(alignment: .bottom) {
+                    List {
+                        TSAppHeaderSection(app: item.app, icon: item.app.icon(for: CGSize(width: 110, height: 110)))
+                        TSAppInfoSections(app: item.app)
+                    }
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button { presenter.confirm = nil } label: { Image(systemName: "xmark") }
+                        }
+                    }
+                    .safeAreaBar(edge: .bottom) {
+                        Button { startInstall(item.path) } label: {
+                            Text("Install")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .padding(.horizontal)
+                        .padding(.bottom, 12)
+                    }
+                    .scrollEdgeEffectStyle(.soft, for: .bottom)
+                }
+                .presentationDetents([.height(400), .large])
+            }
+        }
+        .overlay {
+            if installing {
+                ZStack {
+                    Color.black.opacity(0.3).ignoresSafeArea()
+                    GlassEffectContainer {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text("Installing")
+                                .font(.headline)
+                            Text(installStatus)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(24)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+                    }
+                    .padding(40)
+                }
+                .transition(.opacity)
+            }
+        }
+    }
+
+    @StateObject private var presenter = TSInstallPresenter()
+    @State private var showURLPrompt = false
+    @State private var urlText = ""
+    @State private var installing = false
+    @State private var installStatus = ""
+
+    private func startInstall(_ path: String) {
+        presenter.confirm = nil
+        withAnimation(.easeInOut(duration: 0.25)) { installing = true }
+        installStatus = "Starting…"
+        TSInstallationController.handleAppInstall(fromFile: path, completion: { _, _ in
+            DispatchQueue.main.async {
+                withAnimation(.easeInOut(duration: 0.25)) { installing = false }
+            }
+        })
     }
 
     private func pickIPA() {
@@ -149,18 +232,6 @@ struct TSAppsView: View {
         TSIPADelegate.shared.onPick = { path in TSPresentInstallAlert(path, false) }
         TSPresentationDelegate.present(picker, animated: true, completion: nil)
     }
-
-    private func confirmUninstall(_ app: TSAppInfo) {
-        let alert = TSAlerts.alert(
-            title: "Confirm Uninstallation",
-            message: "Uninstalling the app '\(app.displayName() ?? "")' will delete the app and all data associated to it.",
-            cancel: "Cancel")
-        alert.addAction(UIAlertAction(title: "Uninstall", style: .destructive) { _ in
-            let manager = TSApplicationsManager.sharedInstance()!
-            if let appId = app.bundleIdentifier() { manager.uninstallApp(appId) } else { manager.uninstallApp(byPath: app.bundlePath() ?? "") }
-        })
-        TSAlerts.present(alert)
-    }
 }
 
 final class TSIPADelegate: NSObject, UIDocumentPickerDelegate {
@@ -171,33 +242,38 @@ final class TSIPADelegate: NSObject, UIDocumentPickerDelegate {
     }
 }
 
-// The original row tap opened a UIAlertController action sheet; reproduce it
-// with SwiftUI's actionSheet.
-struct TSAppActionSheet: ViewModifier {
-    @Binding var item: TSApSheetItem?
+// Row interactions, Apple HIG style: a tap opens the app, a long press shows
+// the native context menu; details come up as a bottom sheet.
+struct TSAppRowActions: ViewModifier {
+    let app: TSAppInfo
+    @ObservedObject var model: TSAppsModel
+    @State private var showDetails = false
 
     func body(content: Content) -> some View {
-        content.actionSheet(item: $item, content: sheet)
+        content
+            .contentShape(Rectangle())
+            .onTapGesture { TSAppActions.open(app, jit: false) }
+            .contextMenu {
+                Button { TSAppActions.open(app, jit: false) } label: { Label("Open", systemImage: "arrow.up.forward.app") }
+                if app.isDebuggable() {
+                    Button { TSAppActions.open(app, jit: true) } label: { Label("Open with JIT", systemImage: "bolt.fill") }
+                }
+                Button { showDetails = true } label: { Label("Show Details", systemImage: "info.circle") }
+                Button {
+                    TSAppActions.switchRegistration(app, to: (app.registrationState() ?? "") == "System" ? "User" : "System")
+                } label: { Label(TSAppActions.switchTitle(app), systemImage: "arrow.triangle.2.circlepath") }
+                Button(role: .destructive) { TSAppActions.confirmUninstall(app) } label: { Label("Uninstall App", systemImage: "trash") }
+            }
+            .sheet(isPresented: $showDetails) {
+                TSAppDetailsView(app: app, model: model)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
     }
+}
 
-    private func sheet(_ entry: TSApSheetItem) -> ActionSheet {
-        let app = entry.app
-        var buttons: [ActionSheet.Button] = [
-            .default(Text("Open")) { open(app, jit: false) },
-        ]
-        if app.isDebuggable() { buttons.append(.default(Text("Open with JIT")) { open(app, jit: true) }) }
-        buttons.append(.default(Text("Show Details")) { details(app) })
-        buttons.append(.default(Text(switchTitle(app))) { switchRegistration(app, to: (app.registrationState() ?? "") == "System" ? "User" : "System") })
-        buttons.append(.destructive(Text("Uninstall App")) { confirmUninstall(app) })
-        buttons.append(.cancel(Text("Cancel")))
-        return ActionSheet(title: Text(app.displayName() ?? ""), message: Text(app.bundleIdentifier() ?? ""), buttons: buttons)
-    }
-
-    private func switchTitle(_ app: TSAppInfo) -> String {
-        "Switch to \"\((app.registrationState() ?? "") == "System" ? "User" : "System")\" Registration"
-    }
-
-    private func open(_ app: TSAppInfo, jit: Bool) {
+enum TSAppActions {
+    static func open(_ app: TSAppInfo, jit: Bool) {
         let manager = TSApplicationsManager.sharedInstance()!
         let didOpen = manager.openApplication(withBundleID: app.bundleIdentifier())
         if !didOpen {
@@ -214,24 +290,11 @@ struct TSAppActionSheet: ViewModifier {
         }
     }
 
-    private func details(_ app: TSAppInfo) {
-        TSLoadInfo(app) { error in
-            DispatchQueue.main.async {
-                if error == nil {
-                    let alert = TSAlerts.alert(title: "", message: "")
-                    alert.attributedTitle = app.detailedInfoTitle()
-                    alert.attributedMessage = app.detailedInfoDescription()
-                    alert.addAction(UIAlertAction(title: "Close", style: .default))
-                    TSAlerts.present(alert)
-                } else {
-                    let nsError = error as NSError?
-                    TSAlerts.present(TSAlerts.alert(title: "Parse Error \(nsError?.code ?? 0)", message: nsError?.localizedDescription ?? "", cancel: "Close"))
-                }
-            }
-        }
+    static func switchTitle(_ app: TSAppInfo) -> String {
+        "Switch to \"\((app.registrationState() ?? "") == "System" ? "User" : "System")\" Registration"
     }
 
-    private func switchRegistration(_ app: TSAppInfo, to newState: String) {
+    static func switchRegistration(_ app: TSAppInfo, to newState: String) {
         if newState == "User" {
             let alert = TSAlerts.alert(
                 title: "Switching '\(app.displayName() ?? "")' to \"User\" Registration",
@@ -254,7 +317,7 @@ struct TSAppActionSheet: ViewModifier {
         }
     }
 
-    private func confirmUninstall(_ app: TSAppInfo) {
+    static func confirmUninstall(_ app: TSAppInfo) {
         let alert = TSAlerts.alert(
             title: "Confirm Uninstallation",
             message: "Uninstalling the app '\(app.displayName() ?? "")' will delete the app and all data associated to it.",
@@ -267,3 +330,126 @@ struct TSAppActionSheet: ViewModifier {
     }
 }
 
+// The fact sections shared by the details sheet and the install sheet.
+struct TSAppInfoSections: View {
+    let app: TSAppInfo
+
+    private var info: [String: Any] { (app.detailsInfo() as? [String: Any]) ?? [:] }
+    private func str(_ key: String) -> String { info[key] as? String ?? "" }
+    private func bool(_ key: String) -> Bool { info[key] as? Bool ?? false }
+    private func list(_ key: String) -> [String] { info[key] as? [String] ?? [] }
+
+    var body: some View {
+        Section("Metadata") {
+            LabeledContent("Version", value: str("version"))
+            LabeledContent("Size", value: str("size"))
+            if !str("registration").isEmpty {
+                LabeledContent("Registration", value: str("registration"))
+            }
+            LabeledContent("Debuggable", value: bool("debuggable") ? "Yes" : "No")
+            LabeledContent("Sandboxing", value: bool("unsandboxed") ? "No" : "Yes")
+            LabeledContent("Spawns binaries", value: bool("platformApplication") && bool("unsandboxed") && bool("personaManagement") ? "With root privileges" : (bool("platformApplication") && bool("unsandboxed") ? "As the mobile user" : "No"))
+        }
+
+        if !list("tccServices").isEmpty {
+            Section("Privacy") {
+                Text("Accesses these services without asking:")
+                    .foregroundStyle(.secondary)
+                ForEach(list("tccServices"), id: \.self) { Text($0) }
+            }
+        }
+
+        if !list("deviceKeys").isEmpty {
+            Section("Device Info") {
+                Text("Reads this protected device information:")
+                    .foregroundStyle(.secondary)
+                ForEach(list("deviceKeys"), id: \.self) { Text($0) }
+            }
+        }
+
+        if bool("unrestrictedContainers") || !list("containers").isEmpty {
+            Section("Accessible Containers") {
+                if bool("unrestrictedContainers") {
+                    Text("Unrestricted; can access all data containers on the system.")
+                        .foregroundStyle(.red)
+                } else {
+                    ForEach(list("containers"), id: \.self) { Text($0) }
+                }
+            }
+        }
+
+        if bool("unrestrictedKeychain") || !list("keychainGroups").isEmpty {
+            Section("Accessible Keychain Groups") {
+                if bool("unrestrictedKeychain") {
+                    Text("Unrestricted; can access the entire keychain.")
+                        .foregroundStyle(.red)
+                } else {
+                    ForEach(list("keychainGroups"), id: \.self) { Text($0) }
+                }
+            }
+        }
+
+        if !list("urlSchemes").isEmpty {
+            Section("URL Schemes") {
+                ForEach(list("urlSchemes"), id: \.self) { Text($0) }
+            }
+        }
+    }
+}
+
+// Icon + name + bundle id header used by both sheets.
+struct TSAppHeaderSection: View {
+    let app: TSAppInfo
+    let icon: UIImage?
+
+    var body: some View {
+        Section {
+            HStack {
+                Spacer()
+                VStack(spacing: 12) {
+                    if let icon {
+                        Image(uiImage: icon)
+                            .resizable().scaledToFit()
+                            .frame(width: 110, height: 110)
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    }
+                    Text(app.displayName() ?? "")
+                        .font(.title2.weight(.semibold))
+                    Text(app.bundleIdentifier() ?? "")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .listRowBackground(Color.clear)
+        }
+    }
+}
+
+// The details bottom sheet: icon and name centered, then every fact the
+// original info dialog showed, organized in native sections.
+struct TSAppDetailsView: View {
+    let app: TSAppInfo
+    @ObservedObject var model: TSAppsModel
+    @Environment(\.dismiss) private var dismiss
+
+    private var icon: UIImage? {
+        model.icons[app.bundleIdentifier() ?? ""] ?? app.icon(for: CGSize(width: 120, height: 120))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                TSAppHeaderSection(app: app, icon: icon)
+                TSAppInfoSections(app: app)
+            }
+            .navigationTitle("Details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                }
+            }
+        }
+    }
+}

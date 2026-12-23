@@ -1184,4 +1184,161 @@ extern UIImage* imageWithSize(UIImage* image, CGSize size);
 	return debuggable;
 }
 
+// Structured mirror of detailedInfoDescription for the details sheet.
+- (NSDictionary*)detailsInfo
+{
+	[self loadInfoDictionary];
+	[self loadEntitlements];
+
+	__block BOOL isUnsandboxed = NO;
+	__block BOOL isPlatformApplication = NO;
+	__block BOOL hasPersonaMngmt = NO;
+	__block BOOL unrestrictedContainerAccess = NO;
+	__block BOOL unrestrictedKeychainAccess = NO;
+	NSMutableArray* accessibleContainers = [NSMutableArray new];
+	NSMutableSet* accessibleKeychainGroups = [NSMutableSet new];
+	NSMutableSet* URLSchemes = [NSMutableSet new];
+	NSMutableSet* allowedTccServices = [NSMutableSet new];
+	NSMutableSet* allowedMGKeys = [NSMutableSet new];
+
+	[self enumerateAllEntitlements:^(NSString *key, NSObject *value, BOOL *stop) {
+		NSNumber *valueNum = [value isKindOfClass:NSNumber.class] ? (NSNumber*)value : nil;
+		if([key isEqualToString:@"com.apple.private.security.container-required"] && valueNum) isUnsandboxed = !valueNum.boolValue;
+		else if([key isEqualToString:@"com.apple.private.security.no-container"] && valueNum) isUnsandboxed = valueNum.boolValue;
+		else if([key isEqualToString:@"com.apple.private.security.no-sandbox"] && valueNum) isUnsandboxed = valueNum.boolValue;
+		else if([key isEqualToString:@"platform-application"] && valueNum) isPlatformApplication = valueNum.boolValue;
+		else if([key isEqualToString:@"com.apple.private.persona-mgmt"] && valueNum) hasPersonaMngmt = valueNum.boolValue;
+		else if([key isEqualToString:@"com.apple.private.security.storage.AppDataContainers"] && valueNum) unrestrictedContainerAccess = valueNum.boolValue;
+	}];
+
+	if(!unrestrictedContainerAccess)
+	{
+		__block NSString *dataContainer = nil;
+		[self enumerateAllEntitlements:^(NSString *key, NSObject *value, BOOL *stop) {
+			if([key isEqualToString:@"com.apple.private.security.container-required"] && [value isKindOfClass:NSString.class]) dataContainer = (NSString*)value;
+		}];
+		if(!dataContainer)
+		{
+			[self enumerateAllInfoDictionaries:^(NSString *key, NSObject *value, BOOL *stop) {
+				if([key isEqualToString:@"CFBundleIdentifier"] && [value isKindOfClass:NSString.class]) dataContainer = (NSString*)value;
+			}];
+		}
+		if(dataContainer) [accessibleContainers addObject:dataContainer];
+		[self enumerateAllEntitlements:^(NSString *key, NSObject *value, BOOL *stop) {
+			if([key isEqualToString:@"com.apple.developer.icloud-container-identifiers"] || [key isEqualToString:@"com.apple.security.application-groups"] || [key isEqualToString:@"com.apple.security.system-groups"])
+			{
+				NSArray *valueArr = (NSArray*)value;
+				if([valueArr isKindOfClass:NSArray.class])
+				{
+					for(NSString *containerID in valueArr)
+					{
+						if([containerID isKindOfClass:NSString.class] && ![accessibleContainers containsObject:containerID])
+						{
+							[accessibleContainers addObject:containerID];
+						}
+					}
+				}
+			}
+		}];
+	}
+
+	[self enumerateAllEntitlements:^(NSString *key, NSObject *value, BOOL *stop) {
+		if([key isEqualToString:@"keychain-access-groups"])
+		{
+			NSArray *valueArr = (NSArray*)value;
+			if([valueArr isKindOfClass:NSArray.class])
+			{
+				for(NSString *keychainID in valueArr)
+				{
+					if([keychainID isKindOfClass:NSString.class])
+					{
+						if([keychainID isEqualToString:@"*"]) unrestrictedKeychainAccess = YES;
+						else [accessibleKeychainGroups addObject:keychainID];
+					}
+				}
+			}
+		}
+	}];
+
+	[self enumerateAllInfoDictionaries:^(NSString *key, NSObject *value, BOOL *stop) {
+		if([key isEqualToString:@"CFBundleURLTypes"])
+		{
+			NSArray *valueArr = (NSArray*)value;
+			if([valueArr isKindOfClass:NSArray.class])
+			{
+				for(NSDictionary *URLTypeDict in valueArr)
+				{
+					if([URLTypeDict isKindOfClass:NSDictionary.class])
+					{
+						NSArray *cURLSchemes = URLTypeDict[@"CFBundleURLSchemes"];
+						if(cURLSchemes && [cURLSchemes isKindOfClass:NSArray.class])
+						{
+							for(NSString *URLScheme in cURLSchemes)
+							{
+								if([URLScheme isKindOfClass:NSString.class]) [URLSchemes addObject:URLScheme];
+							}
+						}
+					}
+				}
+			}
+		}
+	}];
+
+	[self enumerateAllEntitlements:^(NSString *key, NSObject *value, BOOL *stop) {
+		if([key isEqualToString:@"com.apple.private.tcc.allow"])
+		{
+			NSArray *valueArr = (NSArray*)value;
+			if([valueArr isKindOfClass:NSArray.class])
+			{
+				for(NSString *serviceID in valueArr)
+				{
+					if([serviceID isKindOfClass:NSString.class])
+					{
+						NSString *displayName = commonTCCServices[serviceID];
+						[allowedTccServices addObject:displayName ?: [serviceID stringByReplacingOccurrencesOfString:@"kTCCService" withString:@""]];
+					}
+				}
+			}
+		}
+		else if([key isEqualToString:@"com.apple.locationd.preauthorized"])
+		{
+			NSNumber *valueNum = (NSNumber*)value;
+			if(valueNum && [valueNum isKindOfClass:NSNumber.class] && [valueNum boolValue]) [allowedTccServices addObject:@"Location"];
+		}
+	}];
+
+	[self enumerateAllEntitlements:^(NSString *key, NSObject *value, BOOL *stop) {
+		if([key isEqualToString:@"com.apple.private.MobileGestalt.AllowedProtectedKeys"])
+		{
+			NSArray *valueArr = (NSArray*)value;
+			if([valueArr isKindOfClass:NSArray.class])
+			{
+				for(NSString *protectedKey in valueArr)
+				{
+					if([protectedKey isKindOfClass:NSString.class]) [allowedMGKeys addObject:protectedKey];
+				}
+			}
+		}
+	}];
+
+	return @{
+		@"bundleIdentifier": [self bundleIdentifier] ?: @"",
+		@"version": [self versionString] ?: @"",
+		@"size": [self sizeString] ?: @"",
+		@"registration": [self registrationState] ?: @"",
+		@"debuggable": @([self isDebuggable]),
+		@"unsandboxed": @(isUnsandboxed),
+		@"platformApplication": @(isPlatformApplication),
+		@"personaManagement": @(hasPersonaMngmt),
+		@"tccServices": [allowedTccServices allObjects],
+		@"deviceKeys": [allowedMGKeys allObjects],
+		@"unrestrictedContainers": @(unrestrictedContainerAccess),
+		@"containers": accessibleContainers,
+		@"unrestrictedKeychain": @(unrestrictedKeychainAccess),
+		@"keychainGroups": [accessibleKeychainGroups allObjects],
+		@"urlSchemes": [URLSchemes allObjects],
+		@"path": [self bundlePath] ?: @"",
+	};
+}
+
 @end

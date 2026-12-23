@@ -6,4 +6,5 @@ xcuserdata
 .vscode
 Pwnify/pwnify
 InstallerVictim.ipa
-_buildtools/render-preview
+_build
+tools/render-preview

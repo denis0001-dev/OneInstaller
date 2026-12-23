@@ -20,6 +20,20 @@ struct TSRootView: View {
     }()
     @StateObject private var appsModel = TSAppsModel()
 
+    init() {
+        // Test hook: open the confirm sheet for an IPA on launch; the install
+        // itself only happens when the Install button is tapped.
+        for arg in CommandLine.arguments where arg.hasPrefix("--install-ipa=") {
+            let path = String(arg.dropFirst("--install-ipa=".count))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                NotificationCenter.default.post(name: Notification.Name("TSInstallConfirmNotification"), object: nil, userInfo: ["path": path])
+            }
+        }
+        if CommandLine.arguments.contains("--simulate-install") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { TSInstallationController.simulateInstall() }
+        }
+    }
+
     var body: some View {
         TabView(selection: $selection) {
             Tab("Apps", systemImage: "square.stack.3d.up.fill", value: 0) {
@@ -47,7 +61,6 @@ struct TSRootView: View {
 struct TSSearchResultsView: View {
     @ObservedObject var model: TSAppsModel
     @State private var query = ""
-    @State private var sheetItem: TSApSheetItem?
 
     private var results: [TSAppInfo] {
         guard !query.isEmpty else { return model.apps }
@@ -61,13 +74,11 @@ struct TSSearchResultsView: View {
             } else {
                 List(results, id: \.self) { app in
                     TSAppRow(app: app, model: model)
-                        .contentShape(Rectangle())
-                        .onTapGesture { sheetItem = TSApSheetItem(app: app) }
+                        .modifier(TSAppRowActions(app: app, model: model))
                 }
-                .listStyle(PlainListStyle())
+                .listStyle(.insetGrouped)
             }
         }
         .searchable(text: $query)
-        .modifier(TSAppActionSheet(item: $sheetItem))
     }
 }

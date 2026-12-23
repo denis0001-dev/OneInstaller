@@ -7,13 +7,15 @@
 
 extern NSUserDefaults* trollStoreUserDefaults(void);
 
+NSString * const TSInstallConfirmNotification = @"TSInstallConfirmNotification";
+NSString * const TSInstallProgressNotification = @"TSInstallProgressNotification";
+
 @implementation TSInstallationController
 
 + (void)handleAppInstallFromFile:(NSString*)pathToIPA forceInstall:(BOOL)force completion:(void (^)(BOOL, NSError*))completionBlock
 {
 	dispatch_async(dispatch_get_main_queue(), ^
 	{
-		[TSPresentationDelegate startActivity:@"Installing"];
 		dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^
 		{
 			// Install IPA
@@ -30,7 +32,6 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 
 			dispatch_async(dispatch_get_main_queue(), ^
 			{
-				[TSPresentationDelegate stopActivityWithCompletion:^
 				{
 					if (ret == 0) {
 						// success
@@ -95,7 +96,7 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 
 						if(completionBlock) completionBlock(NO, error);
 					}
-				}];
+				}
 			});
 		});
 	});
@@ -125,40 +126,9 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 		}
 	}
 
-	TSAppInfo* appInfo = [[TSAppInfo alloc] initWithIPAPath:pathToIPA];
-	[appInfo loadInfoWithCompletion:^(NSError* error)
-	{
-		dispatch_async(dispatch_get_main_queue(), ^
-		{
-			if(!error)
-			{
-				UIAlertController* installAlert = [UIAlertController alertControllerWithTitle:@"" message:@"" preferredStyle:UIAlertControllerStyleAlert];
-				installAlert.attributedTitle = [appInfo detailedInfoTitle];
-				installAlert.attributedMessage = [appInfo detailedInfoDescription];
-				UIAlertAction* installAction = [UIAlertAction actionWithTitle:@"Install" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action)
-				{
-					[self handleAppInstallFromFile:pathToIPA completion:completionBlock];
-				}];
-				[installAlert addAction:installAction];
-
-				UIAlertAction* cancelAction = [UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction* action)
-				{
-					if(completionBlock) completionBlock(NO, nil);
-				}];
-				[installAlert addAction:cancelAction];
-
-				[TSPresentationDelegate presentViewController:installAlert animated:YES completion:nil];
-			}
-			else
-			{
-				UIAlertController* errorAlert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Parse Error %ld", error.code] message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
-				UIAlertAction* closeAction = [UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleDefault handler:nil];
-				[errorAlert addAction:closeAction];
-
-				[TSPresentationDelegate presentViewController:errorAlert animated:YES completion:nil];
-			}
-		});
-	}];
+	// The SwiftUI layer presents the confirm bottom sheet.
+	[[NSNotificationCenter defaultCenter] postNotificationName:TSInstallConfirmNotification object:nil userInfo:@{@"path": pathToIPA}];
+	if(completionBlock) completionBlock(YES, nil);
 }
 
 + (void)handleAppInstallFromFile:(NSString*)pathToIPA completion:(void (^)(BOOL, NSError*))completionBlock
@@ -253,6 +223,103 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 			}];
 
 			[downloadTask resume];
+		});
+	});
+}
+
+// Simulator flow: fresh random bundle id, then the same details alert,
+// Installing activity and stored install a real IPA gets.
++ (void)handleSimulatedInstallFromFile:(NSString*)pathToIPA
+{
+	dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^
+	{
+		NSFileManager* fm = NSFileManager.defaultManager;
+		NSString* work = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+		[fm createDirectoryAtPath:work withIntermediateDirectories:YES attributes:nil error:nil];
+
+		NSString *(^q)(NSString *) = ^NSString *(NSString *s) { return [NSString stringWithFormat:@"'%@'", [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]]; };
+		FILE* p = popen([NSString stringWithFormat:@"/usr/bin/unzip -qq %@ -d %@", q(pathToIPA), q(work)].UTF8String, "r");
+		if (p) { while (!feof(p)) fgetc(p); pclose(p); }
+
+		NSString* payload = [work stringByAppendingPathComponent:@"Payload"];
+		NSString* appBundle = nil;
+		for (NSString* item in [fm contentsOfDirectoryAtPath:payload error:nil] ?: @[])
+		{
+			if ([item.pathExtension isEqualToString:@"app"]) { appBundle = [payload stringByAppendingPathComponent:item]; break; }
+		}
+		if (!appBundle)
+		{
+			dispatch_async(dispatch_get_main_queue(), ^
+			{
+				UIAlertController* errorAlert = [UIAlertController alertControllerWithTitle:@"Error" message:@"The IPA does not contain an app." preferredStyle:UIAlertControllerStyleAlert];
+				[errorAlert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleDefault handler:nil]];
+				[TSPresentationDelegate presentViewController:errorAlert animated:YES completion:nil];
+			});
+			return;
+		}
+
+		// Random bundle id so repeated simulated installs stay distinct.
+		NSMutableDictionary* info = [[NSDictionary dictionaryWithContentsOfFile:[appBundle stringByAppendingPathComponent:@"Info.plist"]] mutableCopy] ?: [NSMutableDictionary new];
+		info[@"CFBundleIdentifier"] = [NSString stringWithFormat:@"com.oneinstaller.sim.%08X%08X", arc4random(), arc4random()];
+		[info writeToFile:[appBundle stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+
+		p = popen([NSString stringWithFormat:@"cd %@ && /usr/bin/zip -qr sim.ipa Payload", q(work)].UTF8String, "r");
+		if (p) { while (!feof(p)) fgetc(p); pclose(p); }
+
+		NSString* simIpa = [work stringByAppendingPathComponent:@"sim.ipa"];
+		dispatch_async(dispatch_get_main_queue(), ^
+		{
+			[self presentInstallationAlertIfEnabledForFile:simIpa isRemoteInstall:NO completion:^(BOOL success, NSError* error) {}];
+		});
+	});
+}
+
+// No file picker: build a throwaway IPA on the spot (random bundle id, the
+// app's own binary as the executable) and run the install confirmation flow.
++ (void)simulateInstall
+{
+	dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^
+	{
+		NSFileManager* fm = NSFileManager.defaultManager;
+		NSString* work = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+		NSString* appBundle = [work stringByAppendingPathComponent:@"Payload/Simulated App.app"];
+		[fm createDirectoryAtPath:appBundle withIntermediateDirectories:YES attributes:nil error:nil];
+
+		NSString* bundleId = [NSString stringWithFormat:@"com.oneinstaller.sim.%08X%08X", arc4random(), arc4random()];
+		NSMutableDictionary* info = [@{
+			@"CFBundleExecutable": @"Simulated App",
+			@"CFBundleIdentifier": bundleId,
+			@"CFBundleName": @"Simulated App",
+			@"CFBundleDisplayName": @"Simulated App",
+			@"CFBundlePackageType": @"APPL",
+			@"CFBundleShortVersionString": @"1.0",
+			@"CFBundleVersion": @"1",
+			@"MinimumOSVersion": @"26.0",
+		} mutableCopy];
+
+		// Give it an icon so the list and sheets show something.
+		// TSAppInfo parses "<IconName><size>@<scale>.png", so name it Icon180@3x.
+		NSString* iconSrc = [NSString stringWithFormat:@"%@/AppIcon60x60@3x.png", [NSBundle mainBundle].bundlePath];
+		if([[NSFileManager defaultManager] fileExistsAtPath:iconSrc])
+		{
+			[[NSFileManager defaultManager] copyItemAtPath:iconSrc toPath:[appBundle stringByAppendingPathComponent:@"Icon180@3x.png"] error:nil];
+			info[@"CFBundleIcons"] = @{ @"CFBundlePrimaryIcon": @{ @"CFBundleIconFiles": @[@"Icon"] } };
+		}
+
+		[info writeToFile:[appBundle stringByAppendingPathComponent:@"Info.plist"] atomically:YES];
+
+		// A real Mach-O so the simulated app is launchable.
+		NSString* exe = [NSBundle mainBundle].executablePath;
+		[fm copyItemAtPath:exe toPath:[appBundle stringByAppendingPathComponent:@"Simulated App"] error:nil];
+
+		NSString *(^q)(NSString *) = ^NSString *(NSString *s) { return [NSString stringWithFormat:@"'%@'", [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]]; };
+		FILE* p = popen([NSString stringWithFormat:@"cd %@ && /usr/bin/zip -qr sim.ipa Payload", q(work)].UTF8String, "r");
+		if (p) { while (!feof(p)) fgetc(p); pclose(p); }
+
+		NSString* simIpa = [work stringByAppendingPathComponent:@"sim.ipa"];
+		dispatch_async(dispatch_get_main_queue(), ^
+		{
+			[self presentInstallationAlertIfEnabledForFile:simIpa isRemoteInstall:NO completion:^(BOOL success, NSError* error) {}];
 		});
 	});
 }

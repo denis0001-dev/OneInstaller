@@ -1,4 +1,7 @@
 #import "TSApplicationsManager.h"
+#import <Foundation/Foundation.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #import <TSUtil.h>
 extern NSUserDefaults* trollStoreUserDefaults();
 
@@ -12,6 +15,121 @@ extern NSUserDefaults* trollStoreUserDefaults();
         sharedInstance = [[TSApplicationsManager alloc] init];
     });
     return sharedInstance;
+}
+
+// Runs a shell task and returns its exit status; stdout/stderr go to *logOut.
+static int TSRunTask(NSString *path, NSArray *args, NSString **logOut)
+{
+    NSMutableArray *parts = [NSMutableArray array];
+    [parts addObject:[NSString stringWithFormat:@"'%@'", path]];
+    for (NSString *arg in args)
+    {
+        NSString *escaped = [arg stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"];
+        [parts addObject:[NSString stringWithFormat:@"'%@'", escaped]];
+    }
+    NSString *cmd = [parts componentsJoinedByString:@" "];
+    FILE *pipe = popen(cmd.UTF8String, "r");
+    if (!pipe) return -1;
+    NSMutableData *data = [NSMutableData data];
+    uint8_t buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), pipe)) > 0) [data appendBytes:buf length:n];
+    int status = pclose(pipe);
+    if (logOut) *logOut = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return WIFEXITED(status) ? WEXITSTATUS(status) : status;
+}
+
+static NSString *TSSimulatorUDID(void)
+{
+    return NSProcessInfo.processInfo.environment[@"SIMULATOR_UDID"];
+}
+
+static void TSPostProgress(NSString *status)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"TSInstallProgressNotification" object:nil userInfo:@{@"status": status}];
+    });
+}
+
+// Simulator stand-in for the root helper's install: unpack the IPA into
+// /var/containers/Bundle/Application with the TrollStore marker (which is
+// what the app list scans) and register the bundle with lsd via simctl.
+- (int)simulatedInstallIpa:(NSString *)ipaPath udid:(NSString *)udid log:(NSString **)logOut
+{
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [fm createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
+    TSPostProgress(@"Unpacking IPA…");
+    int ret = TSRunTask(@"/usr/bin/unzip", @[@"-qq", ipaPath, @"-d", tmp], logOut);
+    if (ret != 0) return 168;
+    usleep(800 * 1000);
+
+    NSString *payload = [tmp stringByAppendingPathComponent:@"Payload"];
+    NSArray *apps = [fm contentsOfDirectoryAtPath:payload error:nil] ?: @[];
+    NSString *appBundle = nil;
+    for (NSString *item in apps)
+    {
+        if ([item.pathExtension isEqualToString:@"app"]) { appBundle = [payload stringByAppendingPathComponent:item]; break; }
+    }
+    if (!appBundle) return 167;
+
+    // Replace any existing install of the same bundle id.
+    NSString *containers = @"/var/containers/Bundle/Application";
+    [fm createDirectoryAtPath:containers withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *container in [fm contentsOfDirectoryAtPath:containers error:nil] ?: @[])
+    {
+        NSString *dir = [containers stringByAppendingPathComponent:container];
+        for (NSString *item in [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[])
+        {
+            if (![item.pathExtension isEqualToString:@"app"]) continue;
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[dir stringByAppendingPathComponent:[item stringByAppendingPathComponent:@"Info.plist"]]];
+            NSString *existingId = info[@"CFBundleIdentifier"];
+            if (existingId)
+            {
+                NSDictionary *newInfo = [NSDictionary dictionaryWithContentsOfFile:[appBundle stringByAppendingPathComponent:@"Info.plist"]];
+                if ([newInfo[@"CFBundleIdentifier"] isEqual:existingId]) [fm removeItemAtPath:dir error:nil];
+            }
+        }
+    }
+
+    NSString *container = [containers stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [fm createDirectoryAtPath:container withIntermediateDirectories:YES attributes:nil error:nil];
+    TSPostProgress(@"Copying app bundle…");
+    if (![fm copyItemAtPath:appBundle toPath:[container stringByAppendingPathComponent:appBundle.lastPathComponent] error:nil]) return 178;
+    if (![fm createFileAtPath:[container stringByAppendingPathComponent:@"_TrollStoreLite"] contents:nil attributes:nil]) return 177;
+    usleep(800 * 1000);
+
+    // Register with lsd in the background: xcrun can be slow to answer inside
+    // the simulator app, and the marker above is what the app list needs.
+    TSPostProgress(@"Registering with LaunchServices…");
+    NSString *quoted = [NSString stringWithFormat:@"'%@'", [container stringByAppendingPathComponent:appBundle.lastPathComponent]];
+    FILE *bg = popen([NSString stringWithFormat:@"/usr/bin/xcrun simctl install %@ %@ >/dev/null 2>&1 &", udid, quoted].UTF8String, "r");
+    if (!bg) return 181;
+    pclose(bg);
+    usleep(800 * 1000);
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"ApplicationsChanged" object:nil];
+    return 0;
+}
+
+- (int)simulatedUninstallWithId:(NSString *)appId udid:(NSString *)udid
+{
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *containers = @"/var/containers/Bundle/Application";
+    for (NSString *container in [fm contentsOfDirectoryAtPath:containers error:nil] ?: @[])
+    {
+        NSString *dir = [containers stringByAppendingPathComponent:container];
+        for (NSString *item in [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[])
+        {
+            if (![item.pathExtension isEqualToString:@"app"]) continue;
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[dir stringByAppendingPathComponent:[item stringByAppendingPathComponent:@"Info.plist"]]];
+            if ([info[@"CFBundleIdentifier"] isEqual:appId])
+            {
+                [fm removeItemAtPath:dir error:nil];
+                return TSRunTask(@"/usr/bin/xcrun", @[@"simctl", @"uninstall", udid, appId], nil);
+            }
+        }
+    }
+    return 0;
 }
 
 - (NSArray*)installedAppPaths
@@ -99,6 +217,9 @@ extern NSUserDefaults* trollStoreUserDefaults();
 
 - (int)installIpa:(NSString*)pathToIpa force:(BOOL)force log:(NSString**)logOut
 {
+    NSString* udid = TSSimulatorUDID();
+    if (udid) return [self simulatedInstallIpa:pathToIpa udid:udid log:logOut];
+
     NSMutableArray* args = [NSMutableArray new];
     [args addObject:@"install"];
     if(force)
@@ -117,6 +238,7 @@ extern NSUserDefaults* trollStoreUserDefaults();
     }
     [args addObject:pathToIpa];
 
+    TSPostProgress(@"Installing with trollstorehelper…");
     int ret = spawnRoot(rootHelperPath(), args, nil, logOut);
     [[NSNotificationCenter defaultCenter] postNotificationName:@"ApplicationsChanged" object:nil];
     return ret;
@@ -130,6 +252,14 @@ extern NSUserDefaults* trollStoreUserDefaults();
 - (int)uninstallApp:(NSString*)appId
 {
     if(!appId) return -200;
+
+    NSString* udid = TSSimulatorUDID();
+    if (udid)
+    {
+        int ret = [self simulatedUninstallWithId:appId udid:udid];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"ApplicationsChanged" object:nil];
+        return ret;
+    }
 
     NSMutableArray* args = [NSMutableArray new];
     [args addObject:@"uninstall"];
@@ -155,6 +285,15 @@ extern NSUserDefaults* trollStoreUserDefaults();
 - (int)uninstallAppByPath:(NSString*)path
 {
     if(!path) return -200;
+
+    NSString* udid = TSSimulatorUDID();
+    if (udid)
+    {
+        NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
+        int ret = [self simulatedUninstallWithId:info[@"CFBundleIdentifier"] udid:udid];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"ApplicationsChanged" object:nil];
+        return ret;
+    }
 
     NSMutableArray* args = [NSMutableArray new];
     [args addObject:@"uninstall-path"];
