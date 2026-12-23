@@ -30,7 +30,9 @@ struct TSRootView: View {
             }
         }
         if CommandLine.arguments.contains("--simulate-install") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { TSInstallationController.simulateInstall() }
+            for i in 0..<3 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0 + Double(i)) { TSInstallationController.simulateInstall() }
+            }
         }
     }
 

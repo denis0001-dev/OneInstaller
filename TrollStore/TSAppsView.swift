@@ -31,7 +31,7 @@ final class TSAppsModel: ObservableObject {
             var infos: [TSAppInfo] = []
             for path in paths {
                 let info = TSAppInfo(appBundlePath: path)!
-                info.sync_loadBasicInfo()
+                _ = info.sync_load()
                 infos.append(info)
             }
             DispatchQueue.main.async {
@@ -148,11 +148,14 @@ struct TSAppsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("TSInstallConfirmNotification"))) { note in
             guard let path = note.userInfo?["path"] as? String, let info = TSAppInfo(ipaPath: path) else { return }
-            info.sync_loadBasicInfo()
+            _ = info.sync_load()
             presenter.confirm = TSInstallConfirmItem(path: path, app: info)
+            if CommandLine.arguments.contains("--tap-install") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.startInstall(path) }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("TSInstallProgressNotification"))) { note in
-            installStatus = note.userInfo?["status"] as? String ?? ""
+            installDialog?.update(note.userInfo?["status"] as? String ?? "")
         }
         .sheet(item: $presenter.confirm) { item in
             NavigationStack {
@@ -182,43 +185,25 @@ struct TSAppsView: View {
                 .presentationDetents([.height(400), .large])
             }
         }
-        .overlay {
-            if installing {
-                ZStack {
-                    Color.black.opacity(0.3).ignoresSafeArea()
-                    GlassEffectContainer {
-                        VStack(spacing: 12) {
-                            ProgressView()
-                            Text("Installing")
-                                .font(.headline)
-                            Text(installStatus)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                        }
-                        .padding(24)
-                        .glassEffect(.regular, in: .rect(cornerRadius: 24))
-                    }
-                    .padding(40)
-                }
-                .transition(.opacity)
-            }
-        }
     }
 
     @StateObject private var presenter = TSInstallPresenter()
     @State private var showURLPrompt = false
     @State private var urlText = ""
-    @State private var installing = false
-    @State private var installStatus = ""
+    @State private var installDialog: TSInstallProgressDialog?
 
     private func startInstall(_ path: String) {
         presenter.confirm = nil
-        withAnimation(.easeInOut(duration: 0.25)) { installing = true }
-        installStatus = "Starting…"
+        // Modal over the whole window once the sheet's dismiss animation ends.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            let dialog = TSInstallProgressDialog()
+            self.installDialog = dialog
+            TSPresentationDelegate.present(dialog, animated: true, completion: nil)
+        }
         TSInstallationController.handleAppInstall(fromFile: path, completion: { _, _ in
             DispatchQueue.main.async {
-                withAnimation(.easeInOut(duration: 0.25)) { installing = false }
+                self.installDialog?.dismiss(animated: true)
+                self.installDialog = nil
             }
         })
     }
@@ -239,6 +224,66 @@ final class TSIPADelegate: NSObject, UIDocumentPickerDelegate {
     var onPick: ((String) -> Void)?
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         onPick?(urls.first?.path ?? "")
+    }
+}
+
+// Modal progress dialog: dimmed full-window backdrop, centered glass card with
+// a spinner and the live install status line.
+final class TSInstallProgressDialog: UIViewController
+{
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let statusLabel = UILabel()
+
+    override func viewDidLoad()
+    {
+        super.viewDidLoad()
+        modalPresentationStyle = .overFullScreen
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.3)
+
+        let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        card.layer.cornerRadius = 24
+        card.clipsToBounds = true
+        card.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(card)
+
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.startAnimating()
+        card.contentView.addSubview(spinner)
+
+        let title = UILabel()
+        title.text = "Installing"
+        title.font = .boldSystemFont(ofSize: 17)
+        title.textAlignment = .center
+        title.translatesAutoresizingMaskIntoConstraints = false
+        card.contentView.addSubview(title)
+
+        statusLabel.font = .systemFont(ofSize: 14)
+        statusLabel.textColor = .secondaryLabel
+        statusLabel.textAlignment = .center
+        statusLabel.numberOfLines = 0
+        statusLabel.text = "Starting…"
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        card.contentView.addSubview(statusLabel)
+
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            card.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -80),
+            spinner.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 24),
+            spinner.centerXAnchor.constraint(equalTo: card.contentView.centerXAnchor),
+            title.topAnchor.constraint(equalTo: spinner.bottomAnchor, constant: 12),
+            title.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
+            title.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
+            statusLabel.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 6),
+            statusLabel.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
+            statusLabel.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
+            statusLabel.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -20),
+        ])
+    }
+
+    func update(_ status: String)
+    {
+        statusLabel.text = status
     }
 }
 

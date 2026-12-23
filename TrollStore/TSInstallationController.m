@@ -166,7 +166,8 @@ NSString * const TSInstallProgressNotification = @"TSInstallProgressNotification
 						[[NSFileManager defaultManager] moveItemAtPath:location.path toPath:tmpIpaPath error:nil];
 						[self presentInstallationAlertIfEnabledForFile:tmpIpaPath isRemoteInstall:YES completion:^(BOOL success, NSError* error)
 						{
-							[[NSFileManager defaultManager] removeItemAtPath:tmpIpaPath error:nil];
+							// The temp IPA must survive until the user confirms; it is
+							// cleaned up at the start of the next remote download.
 							if(completionBlock) completionBlock(success, error);
 						}];
 					}
