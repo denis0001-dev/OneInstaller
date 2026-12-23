@@ -1,5 +1,5 @@
 <h1 align="center">OneInstaller</h1>
-<p align="center"><img src="tools/icon-master.png" width="160" alt="OneInstaller icon"></p>
+<p align="center"><img src="tools/icon-preview.png" width="160" alt="OneInstaller icon"></p>
 
 OneInstaller is a fork of [TrollStore Lite](https://github.com/opa334/TrollStore) rebuilt for already-jailbroken iOS 26+ devices with the Liquid Glass design language: a full SwiftUI UI, the system search tab, and a refreshed settings screen. It is primarily built for [OneiOS](https://github.com/akshaynexus/OneiOS), the iOS-on-Android port where XNU runs as a process on top of an Android kernel.
 
