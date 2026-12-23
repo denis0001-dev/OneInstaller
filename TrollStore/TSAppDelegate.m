@@ -1,5 +1,4 @@
 #import "TSAppDelegate.h"
-#import "TSRootViewController.h"
 
 @implementation TSAppDelegate
 

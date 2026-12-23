@@ -50,7 +50,7 @@ BOOL constructContainerizationForEntitlements(NSDictionary *entitlements, NSStri
 		}
 	}
 
-	NSObject *containerRequired = entitlements[@"com.apple.private.security.container-required"];
+	NSNumber *containerRequired = entitlements[@"com.apple.private.security.container-required"];
 	if (containerRequired && [containerRequired isKindOfClass:[NSNumber class]]) {
 		if (!((NSNumber *)containerRequired).boolValue) {
 			return NO;
@@ -65,9 +65,7 @@ BOOL constructContainerizationForEntitlements(NSDictionary *entitlements, NSStri
 
 NSString *constructTeamIdentifierForEntitlements(NSDictionary *entitlements) {
 	NSString *teamIdentifier = entitlements[@"com.apple.developer.team-identifier"];
-	if (teamIdentifier && [teamIdentifier isKindOfClass:[NSString class]]) {
-		return teamIdentifier;
-	}
+	if (teamIdentifier) return teamIdentifier;
 	return nil;
 }
 
@@ -100,153 +98,55 @@ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
 	if([immutableAppBundleIdentifiers() containsObject:appBundleID.lowercaseString]) return false;
 
 	if (appBundleID && !unregister) {
+		// iOS 27's lsd rejects -[LSApplicationWorkspace registerApplicationDictionary:]
+		// ("You cannot use ... to register applications anymore"), which is why installs
+		// used to die here with error 181. Instead: make sure the app's data container
+		// exists, force LaunchServices to rescan the application databases (the same path
+		// oneios-ipa's `register` uses successfully on this build), then verify the app is
+		// really listed at this path before reporting success.
 		NSString *appExecutablePath = [path stringByAppendingPathComponent:appInfoPlist[@"CFBundleExecutable"]];
 		NSDictionary *entitlements = dumpEntitlementsFromBinaryAtPath(appExecutablePath);
 
 		NSString *appDataContainerID = appBundleID;
-		BOOL appContainerized = constructContainerizationForEntitlements(entitlements, &appDataContainerID);
+		constructContainerizationForEntitlements(entitlements, &appDataContainerID);
 
 		MCMContainer *appDataContainer = [NSClassFromString(@"MCMAppDataContainer") containerWithIdentifier:appDataContainerID createIfNecessary:YES existed:nil error:nil];
-		NSString *containerPath = [appDataContainer url].path;
-
-		BOOL isRemovableSystemApp = [[NSFileManager defaultManager] fileExistsAtPath:[@"/System/Library/AppSignatures" stringByAppendingPathComponent:appBundleID]];
-		BOOL registerAsUser = [path hasPrefix:@"/var/containers"] && !isRemovableSystemApp && !forceSystem;
-
-		NSMutableDictionary *dictToRegister = [NSMutableDictionary dictionary];
-
-		// Add entitlements
-
-		if (entitlements) {
-			dictToRegister[@"Entitlements"] = entitlements;
+		if (!appDataContainer) {
+			NSLog(@"Error: no data container for %@", appDataContainerID);
+			return false;
 		}
 
-		// Misc
-	
-		dictToRegister[@"ApplicationType"] = registerAsUser ? @"User" : @"System";
-		dictToRegister[@"CFBundleIdentifier"] = appBundleID;
-		dictToRegister[@"CodeInfoIdentifier"] = appBundleID;
-		dictToRegister[@"CompatibilityState"] = @0;
-		dictToRegister[@"IsContainerized"] = @(appContainerized);
-		if (containerPath) {
-			dictToRegister[@"Container"] = containerPath;
-			dictToRegister[@"EnvironmentVariables"] = constructEnvironmentVariablesForContainerPath(containerPath, appContainerized);
+		if (![workspace respondsToSelector:@selector(_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:)]) {
+			NSLog(@"Error: LaunchServices has no application database rescan on this build");
+			return false;
 		}
-		dictToRegister[@"IsDeletable"] = @(![appBundleID isEqualToString:@"com.opa334.TrollStore"] && kCFCoreFoundationVersionNumber >= kCFCoreFoundationVersionNumber_iOS_15_0);
-		dictToRegister[@"Path"] = path;
-		
-		dictToRegister[@"SignerOrganization"] = @"Apple Inc.";
-		dictToRegister[@"SignatureVersion"] = @132352;
-		dictToRegister[@"SignerIdentity"] = @"Apple iPhone OS Application Signing";
-		dictToRegister[@"IsAdHocSigned"] = @YES;
-		dictToRegister[@"LSInstallType"] = @1;
-		dictToRegister[@"HasMIDBasedSINF"] = @0;
-		dictToRegister[@"MissingSINF"] = @0;
-		dictToRegister[@"FamilyID"] = @0;
-		dictToRegister[@"IsOnDemandInstallCapable"] = @0;
-
-		NSString *teamIdentifier = constructTeamIdentifierForEntitlements(entitlements);
-		if (teamIdentifier) dictToRegister[@"TeamIdentifier"] = teamIdentifier;
-
-		// Add group containers
-
-		NSDictionary *appGroupContainers = constructGroupsContainersForEntitlements(entitlements, NO);
-		NSDictionary *systemGroupContainers = constructGroupsContainersForEntitlements(entitlements, YES);
-		NSMutableDictionary *groupContainers = [NSMutableDictionary new];
-		[groupContainers addEntriesFromDictionary:appGroupContainers];
-		[groupContainers addEntriesFromDictionary:systemGroupContainers];
-		if (groupContainers.count) {
-			if (appGroupContainers.count) {
-				dictToRegister[@"HasAppGroupContainers"] = @YES;
-			}
-			if (systemGroupContainers.count) {
-				dictToRegister[@"HasSystemGroupContainers"] = @YES;
-			}
-			dictToRegister[@"GroupContainers"] = groupContainers.copy;
+		if (![workspace _LSPrivateRebuildApplicationDatabasesForSystemApps:YES internal:YES user:YES]) {
+			NSLog(@"Error: LaunchServices rejected the application database rescan for %@", path);
+			return false;
 		}
 
-		// Add plugins
-
-		NSString *pluginsPath = [path stringByAppendingPathComponent:@"PlugIns"];
-		NSArray *plugins = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:pluginsPath error:nil];
-
-		NSMutableDictionary *bundlePlugins = [NSMutableDictionary dictionary];
-		for (NSString *pluginName in plugins) {
-			NSString *pluginPath = [pluginsPath stringByAppendingPathComponent:pluginName];
-
-			NSDictionary *pluginInfoPlist = [NSDictionary dictionaryWithContentsOfFile:[pluginPath stringByAppendingPathComponent:@"Info.plist"]];
-			NSString *pluginBundleID = [pluginInfoPlist objectForKey:@"CFBundleIdentifier"];
-
-			if (!pluginBundleID) continue;
-			NSString *pluginExecutablePath = [pluginPath stringByAppendingPathComponent:pluginInfoPlist[@"CFBundleExecutable"]];
-			NSDictionary *pluginEntitlements = dumpEntitlementsFromBinaryAtPath(pluginExecutablePath);
-			NSString *pluginDataContainerID = pluginBundleID;
-			BOOL pluginContainerized = constructContainerizationForEntitlements(pluginEntitlements, &pluginDataContainerID);
-
-			MCMContainer *pluginContainer = [NSClassFromString(@"MCMPluginKitPluginDataContainer") containerWithIdentifier:pluginDataContainerID createIfNecessary:YES existed:nil error:nil];
-			NSString *pluginContainerPath = [pluginContainer url].path;
-
-			NSMutableDictionary *pluginDict = [NSMutableDictionary dictionary];
-
-			// Add entitlements
-			if (pluginEntitlements) {
-				pluginDict[@"Entitlements"] = pluginEntitlements;
+		NSString *standardizedPath = path.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+		__block BOOL registered = NO;
+		void (^checkProxy)(LSApplicationProxy *) = ^(LSApplicationProxy *proxy) {
+			if (registered || !proxy) return;
+			if (![[proxy bundleIdentifier] isEqualToString:appBundleID]) return;
+			NSString *proxyPath = [proxy.bundleURL.path stringByResolvingSymlinksInPath];
+			if (proxyPath && [proxyPath isEqualToString:standardizedPath]) {
+				registered = YES;
 			}
-
-			// Misc
-
-			pluginDict[@"ApplicationType"] = @"PluginKitPlugin";
-			pluginDict[@"CFBundleIdentifier"] = pluginBundleID;
-			pluginDict[@"CodeInfoIdentifier"] = pluginBundleID;
-			pluginDict[@"CompatibilityState"] = @0;
-			
-			pluginDict[@"IsContainerized"] = @(pluginContainerized);
-			if (pluginContainerPath) {
-				pluginDict[@"Container"] = pluginContainerPath;
-				pluginDict[@"EnvironmentVariables"] = constructEnvironmentVariablesForContainerPath(pluginContainerPath, pluginContainerized);
-			}
-			pluginDict[@"Path"] = pluginPath;
-			pluginDict[@"PluginOwnerBundleID"] = appBundleID;
-			pluginDict[@"SignerOrganization"] = @"Apple Inc.";
-			pluginDict[@"SignatureVersion"] = @132352;
-			pluginDict[@"SignerIdentity"] = @"Apple iPhone OS Application Signing";
-
-			NSString *pluginTeamIdentifier = constructTeamIdentifierForEntitlements(pluginEntitlements);
-			if (pluginTeamIdentifier) pluginDict[@"TeamIdentifier"] = pluginTeamIdentifier;
-
-			// Add plugin group containers
-
-			NSDictionary *pluginAppGroupContainers = constructGroupsContainersForEntitlements(pluginEntitlements, NO);
-			NSDictionary *pluginSystemGroupContainers = constructGroupsContainersForEntitlements(pluginEntitlements, YES);
-			NSMutableDictionary *pluginGroupContainers = [NSMutableDictionary new];
-			[pluginGroupContainers addEntriesFromDictionary:pluginAppGroupContainers];
-			[pluginGroupContainers addEntriesFromDictionary:pluginSystemGroupContainers];
-			if (pluginGroupContainers.count) {
-				if (pluginAppGroupContainers.count) {
-					pluginDict[@"HasAppGroupContainers"] = @YES;
-				}
-				if (pluginSystemGroupContainers.count) {
-					pluginDict[@"HasSystemGroupContainers"] = @YES;
-				}
-				pluginDict[@"GroupContainers"] = pluginGroupContainers.copy;
-			}
-
-			[bundlePlugins setObject:pluginDict forKey:pluginBundleID];
+		};
+		[workspace enumerateApplicationsOfType:0 block:checkProxy];
+		if (!registered) {
+			[workspace enumerateApplicationsOfType:1 block:checkProxy];
 		}
-		[dictToRegister setObject:bundlePlugins forKey:@"_LSBundlePlugins"];
-
-		if (![workspace registerApplicationDictionary:dictToRegister]) {
-			NSLog(@"Error: Unable to register %@", path);
-			NSLog(@"Used dictionary: {");
-			[dictToRegister enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSObject *obj, BOOL *stop) {
-				NSLog(@"%@ = %@", key, obj);
-			}];
-			NSLog(@"}");
+		if (!registered) {
+			NSLog(@"Error: LaunchServices did not list %@ at %@ after the rescan", appBundleID, standardizedPath);
 			return false;
 		}
 	} else {
 		NSURL *url = [NSURL fileURLWithPath:path];
 		if (![workspace unregisterApplication:url]) {
-			NSLog(@"Error: Unable to register %@", path);
+			NSLog(@"Error: Unable to unregister %@", path);
 			return false;
 		}
 	}

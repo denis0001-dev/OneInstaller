@@ -1,5 +1,5 @@
 #import "TSSceneDelegate.h"
-#import "TSRootViewController.h"
+#import "TrollStoreLite-Swift.h"
 #import "TSUtil.h"
 #import "TSApplicationsManager.h"
 #import "TSInstallationController.h"
@@ -152,8 +152,10 @@
 	
 	UIWindowScene* windowScene = (UIWindowScene*)scene;
 	_window = [[UIWindow alloc] initWithWindowScene:windowScene];
-	_rootViewController = [[TSRootViewController alloc] init];
-	_window.rootViewController = _rootViewController;
+	UIViewController* hosting = [TSSwiftUIRootBridge makeRoot];
+	_rootViewController = hosting;
+	_window.rootViewController = hosting;
+	TSPresentationDelegate.presentationViewController = hosting;
 	[_window makeKeyAndVisible];
 
 	if(connectionOptions.URLContexts.count)
