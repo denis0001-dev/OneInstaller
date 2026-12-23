@@ -3,6 +3,7 @@
 // gradient + arrowshape.down.fill glyph, then writes AppIcon* PNGs.
 import AppKit
 
+setbuf(stdout, nil)
 let size: CGFloat = 1024
 let img = NSImage(size: NSSize(width: size, height: size))
 img.lockFocus()
@@ -80,3 +81,55 @@ let rep = NSBitmapImageRep(data: tiff)!
 let png = rep.representation(using: .png, properties: [:])!
 try! png.write(to: out)
 print("wrote \(out.path)")
+
+// --- Icon Composer bundle (true Liquid Glass layered icon, iOS 26+) ---
+let iconDir = URL(fileURLWithPath: CommandLine.arguments[2]) // AppIcon.icon/
+let assets = iconDir.appendingPathComponent("Assets")
+try? FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+
+// Foreground layer: transparent canvas, white glyph ~66% of the icon.
+let fg = NSImage(size: NSSize(width: size, height: size))
+fg.lockFocus()
+if let base = NSImage(systemSymbolName: "arrowshape.down.fill", accessibilityDescription: nil)?
+    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: size * 0.66, weight: .bold)) {
+    let tw = base.size.width, th = base.size.height
+    let tinted = NSImage(size: NSSize(width: tw, height: th))
+    tinted.lockFocus()
+    base.draw(in: NSRect(x: 0, y: 0, width: tw, height: th))
+    NSColor.white.set()
+    NSRect(x: 0, y: 0, width: tw, height: th).fill(using: .sourceAtop)
+    tinted.unlockFocus()
+    tinted.draw(in: CGRect(x: (size - tw) / 2, y: (size - th) / 2, width: tw, height: th),
+                from: .zero, operation: .sourceOver, fraction: 1.0)
+}
+fg.unlockFocus()
+let fgRep = NSBitmapImageRep(data: fg.tiffRepresentation!)!
+try! fgRep.representation(using: .png, properties: [:])!
+    .write(to: assets.appendingPathComponent("foreground.png"))
+
+let iconJSON = """
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.545,0.361,0.965,1.000",
+      "srgb:0.420,0.200,0.850,1.000"
+    ],
+    "orientation": { "start": { "x": 0.5, "y": 0 }, "stop": { "x": 0.5, "y": 1 } }
+  },
+  "groups": [
+    {
+      "name": "Glyph",
+      "layers": [
+        { "name": "Arrow", "glass": true, "image-name": "foreground.png" }
+      ],
+      "lighting": "individual",
+      "specular": true,
+      "shadow": { "kind": "neutral", "opacity": 0.5 },
+      "translucency": { "enabled": true, "value": 0.4 }
+    }
+  ],
+  "supported-platforms": { "squares": "shared" }
+}
+"""
+try! iconJSON.write(to: iconDir.appendingPathComponent("icon.json"), atomically: true, encoding: .utf8)
+print("wrote \(iconDir.path)")
