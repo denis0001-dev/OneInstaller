@@ -1,6 +1,6 @@
-# TrollRefreshed
+# OneInstaller
 
-TrollRefreshed is a fork of [TrollStore Lite](https://github.com/opa334/TrollStore) rebuilt for already-jailbroken iOS 26+ devices with the Liquid Glass design language: a full SwiftUI UI, the system search tab, and a refreshed settings screen. It is primarily built for [OneiOS](https://github.com/akshaynexus/OneiOS), the iOS-on-Android port where XNU runs as a process on top of an Android kernel.
+OneInstaller is a fork of [TrollStore Lite](https://github.com/opa334/TrollStore) rebuilt for already-jailbroken iOS 26+ devices with the Liquid Glass design language: a full SwiftUI UI, the system search tab, and a refreshed settings screen. It is primarily built for [OneiOS](https://github.com/akshaynexus/OneiOS), the iOS-on-Android port where XNU runs as a process on top of an Android kernel.
 
 It does not use (and cannot use) the AMFI/CoreTrust multi-signer bug the original TrollStore relies on — that bug does not exist on iOS 26+. Instead, on a jailbroken device everything runs with root: `trollstorehelper` spawns as root, IPAs are fakesigned with ldid and installed through MobileContainerManager + uicache, so permasigned installs work without any exploit.
 
@@ -45,18 +45,18 @@ On a jailbroken iOS 26+ device (OneiOS, or any root-capable jailbreak), install 
 
 ## Persistence Helper
 
-On a jailbroken device `trollstorehelper` runs as root, so TrollRefreshed and its installed apps re-register as "System" after an icon-cache reload without the CoreTrust-based persistence dance the original TrollStore needed. The helper mechanism from TrollStore is kept as-is; the root jailbreak simply makes it unnecessary to babysit.
+On a jailbroken device `trollstorehelper` runs as root, so OneInstaller and its installed apps re-register as "System" after an icon-cache reload without the CoreTrust-based persistence dance the original TrollStore needed. The helper mechanism from TrollStore is kept as-is; the root jailbreak simply makes it unnecessary to babysit.
 
 ## URL Scheme
 
-TrollRefreshed replaces the system URL scheme "apple-magnifier":
+OneInstaller replaces the system URL scheme "apple-magnifier":
 
 - `apple-magnifier://install?url=<URL_to_IPA>`
 - `apple-magnifier://enable-jit?bundle-id=<Bundle_ID>`
 
 ## Features
 
-The binaries inside an IPA can have arbitrary entitlements, fakesign them with ldid (`ldid -S<path/to/entitlements.plist> <path/to/binary>`) and TrollRefreshed preserves them when resigning with the fake root certificate on installation.
+The binaries inside an IPA can have arbitrary entitlements, fakesign them with ldid (`ldid -S<path/to/entitlements.plist> <path/to/binary>`) and OneInstaller preserves them when resigning with the fake root certificate on installation.
 
 ### Banned entitlements
 

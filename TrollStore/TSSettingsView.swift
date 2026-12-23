@@ -276,7 +276,7 @@ struct TSAboutView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 13.5, style: .continuous))
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("TrollRefreshed")
+                        Text("OneInstaller")
                             .font(.headline)
                         Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")")
                             .foregroundStyle(.secondary)

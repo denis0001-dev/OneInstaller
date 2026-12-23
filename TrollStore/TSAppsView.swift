@@ -108,7 +108,7 @@ struct TSAppsView: View {
                 ContentUnavailableView(
                     "No Apps",
                     systemImage: "square.stack.3d.up",
-                    description: Text("Apps installed with TrollRefreshed will appear here.")
+                    description: Text("Apps installed with OneInstaller will appear here.")
                 )
             } else {
                 List(model.apps, id: \.self) { app in

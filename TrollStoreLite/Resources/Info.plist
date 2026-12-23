@@ -5,7 +5,7 @@
 	<key>CFBundleExecutable</key>
 	<string>TrollStoreLite</string>
 	<key>CFBundleDisplayName</key>
-	<string>TrollRefreshed</string>
+	<string>OneInstaller</string>
 	<key>CFBundleIcons</key>
 	<dict>
 		<key>CFBundlePrimaryIcon</key>
