@@ -12,7 +12,12 @@
 #import <mach-o/fat.h>
 #import "devmode.h"
 #import "jit.h"
-#ifndef EMBEDDED_ROOT_HELPER
+#ifdef TROLLSTORE_LITE
+#import "FAT.h"
+#import "MachO.h"
+#import "FileStream.h"
+#import "Host.h"
+#elif !defined(EMBEDDED_ROOT_HELPER)
 #import "codesign.h"
 #import "coretrust_bug.h"
 #import "FAT.h"
