@@ -280,6 +280,9 @@ struct TSAboutView: View {
                             .font(.headline)
                         Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")")
                             .foregroundStyle(.secondary)
+                        Text("A fork of TrollStore Lite by @opa334")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                     Spacer()
                 }
