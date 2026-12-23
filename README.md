@@ -1,30 +1,32 @@
 # TrollRefreshed
 
-TrollRefreshed is a fork of [TrollStore Lite](https://github.com/opa334/TrollStore) for already-jailbroken iOS 26+ devices, rebuilt with the Liquid Glass design language: a full SwiftUI UI, the system search tab, and a refreshed settings screen. It is primarily built for [OneiOS](https://github.com/akshaynexus/OneiOS), the iOS-on-Android port where XNU runs as a process on top of an Android kernel.
+TrollRefreshed is a fork of [TrollStore Lite](https://github.com/opa334/TrollStore) rebuilt for already-jailbroken iOS 26+ devices with the Liquid Glass design language: a full SwiftUI UI, the system search tab, and a refreshed settings screen. It is primarily built for [OneiOS](https://github.com/akshaynexus/OneiOS), the iOS-on-Android port where XNU runs as a process on top of an Android kernel.
 
-The original TrollStore's multi-signer signature quirk (the one that made permanent permasigned installs possible on iOS 14–17) does not exist on iOS 26+. TrollRefreshed does not need it: on a jailbroken device everything runs as root, so `trollstorehelper` signs IPAs with ldid, installs them through MobileContainerManager and registers them with uicache. Permanent installs work because the device is rooted, full stop.
+It does not use (and cannot use) the AMFI/CoreTrust multi-signer bug the original TrollStore relies on — that bug does not exist on iOS 26+. Instead, on a jailbroken device everything runs with root: `trollstorehelper` spawns as root, IPAs are fakesigned with ldid and installed through MobileContainerManager + uicache, so permasigned installs work without any exploit.
 
-Supported: jailbroken iOS 26.0+ (deployment target 26.0, built against the iOS 27.2 SDK, arm64e on device, arm64 on the simulator).
+Supported versions: iOS 26.0+ on a jailbroken device (deployment target 26.0, built against the iOS 27.2 SDK, arm64e on device, arm64 on the simulator).
 
 ## What changed from TrollStore Lite
 
-- Full SwiftUI rewrite: tab bar (Apps / Settings), liquid-glass materials throughout.
+- Full SwiftUI rewrite of the app: tab bar (Apps / Settings), liquid-glass materials throughout.
 - Official iOS 26 search: `Tab(role: .search)` at the trailing end of the tab bar with `.tabViewSearchActivation(.searchTabSelection)`.
-- Settings rebuilt: Appearance (Explanations, off by default, persisted reliably), Security (URL scheme toggle, unified install-confirmation alert picker), Methods (installd / Custom pickers), About.
+- Settings rebuilt: Appearance (Explanations, off by default and persisted reliably), Security (URL scheme toggle, unified install-confirmation alert picker), Methods (installd / Custom pickers), About.
 - Confirmations are proper two-button SwiftUI alerts.
-- The multi-signer signature patcher from the original TrollStore is kept (`RootHelper/macholib/multisign.c`) for the ldid-less path.
+- Search-in-toolbar per the HIG; icons removed from pickers.
+- Error-181 LaunchServices patches kept in `RootHelper/{devmode,uicache}.m`.
+- ObjC guts (TSAppInfo, TSApplicationsManager, TSInstallationController, trollstorehelper, TSPresentationDelegate) unchanged.
 
 ## Building
 
-Requires [theos](https://theos.dev/docs/installation) and `libarchive` from brew.
+Ensure [theos](https://theos.dev/docs/installation) is installed, plus `libarchive` from brew.
 
-Device (arm64e):
+Device build (arm64e, iOS 27.2 SDK with 16.5 private frameworks):
 
 ```sh
-THEOS=~/.theos make make_trollstore_lite
+make make_trollstore_lite
 ```
 
-Simulator (arm64):
+Simulator build (arm64):
 
 ```sh
 make TARGET=simulator:clang:27.2:26.0 ARCHS=arm64 \
@@ -35,38 +37,82 @@ make TARGET=simulator:clang:27.2:26.0 ARCHS=arm64 \
   "TrollStoreLite_LDFLAGS=/tmp/librootstub.o"
 ```
 
-`librootstub.o` stubs `libroot_dyn_jbrootpath` for the simulator. Debs land in `TrollStoreLite/packages/`.
+`librootstub.o` stubs `libroot_dyn_jbrootpath` for the simulator.
 
 ## Installing
 
-On a jailbroken iOS 26+ device, install the deb with Sileo, Zebra or `dpkg -i`. The root helper (`trollstorehelper`) ships inside the package.
+On a jailbroken iOS 26+ device (OneiOS, or any root-capable jailbreak), install the deb from `TrollStoreLite/packages/` with Sileo, Zebra or `dpkg -i`. The root helper (`trollstorehelper`) ships inside the package.
 
-## URL scheme
+## Persistence Helper
 
-TrollRefreshed claims the system scheme `apple-magnifier`:
+On a jailbroken device `trollstorehelper` runs as root, so TrollRefreshed and its installed apps re-register as "System" after an icon-cache reload without the CoreTrust-based persistence dance the original TrollStore needed. The helper mechanism from TrollStore is kept as-is; the root jailbreak simply makes it unnecessary to babysit.
+
+## URL Scheme
+
+TrollRefreshed replaces the system URL scheme "apple-magnifier":
 
 - `apple-magnifier://install?url=<URL_to_IPA>`
 - `apple-magnifier://enable-jit?bundle-id=<Bundle_ID>`
 
-## Entitlements
+## Features
 
-IPAs are re-signed with ldid, so any entitlements survive installation. Useful ones:
+The binaries inside an IPA can have arbitrary entitlements, fakesign them with ldid (`ldid -S<path/to/entitlements.plist> <path/to/binary>`) and TrollRefreshed preserves them when resigning with the fake root certificate on installation.
+
+### Banned entitlements
+
+iOS 15 on A12+ bans these three entitlements related to running unsigned code; apps signed with them crash on launch:
+
+- `com.apple.private.cs.debugger`
+- `dynamic-codesigning`
+- `com.apple.private.skip-library-validation`
+
+### Unsandboxing
+
+```xml
+<key>com.apple.private.security.container-required</key>
+<false/>
+```
+
+```xml
+<key>com.apple.private.security.no-container</key>
+<true/>
+```
 
 ```xml
 <key>com.apple.private.security.no-sandbox</key>
 <true/>
-<key>platform-application</key>
-<true/>
-<key>com.apple.private.persona-mgmt</key>  <!-- spawn binaries as root -->
+```
+
+The third is recommended if you still want a sandbox container. You might also need `platform-application` (note: it tightens parts of the sandbox, so you may need additional exception entitlements for IOKit user clients). For container access with `no-sandbox` + `platform-application` you may need:
+
+```xml
+<key>com.apple.private.security.storage.AppDataContainers</key>
 <true/>
 ```
 
-`no-sandbox` + `platform-application` tightens some sandbox parts; add `com.apple.private.security.storage.AppDataContainers` if you need container access.
+### Root helpers
+
+Unsandboxed apps can spawn other binaries with posix_spawn, and as root with:
+
+```xml
+<key>com.apple.private.persona-mgmt</key>
+<true/>
+```
+
+You can also bundle your own binaries and spawn them as root via the `spawnRoot` function in [TSUtil.m](./Shared/TSUtil.m).
+
+### Not possible with TrollStore
+
+- Proper platformization (`TF_PLATFORM` / `CS_PLATFORMIZED`)
+- Spawning a launch daemon (would need `CS_PLATFORMIZED`)
+- Injecting a tweak into a system process (would need `TF_PLATFORM`, a userland PAC bypass and a PMAP trust level bypass)
 
 ## Credits
 
-- Lars Fröder ([@opa334](https://github.com/opa334)) — TrollStore & TrollStore Lite, the original this fork is built on
+- Lars Fröder ([@opa334](https://github.com/opa334)) — TrollStore & TrollStore Lite
 - [@denis0001_dev](https://github.com/denis0001-dev) — Liquid Glass redesign, OneiOS compatibility
-- Google Threat Analysis Group, [@alfiecg_dev](https://twitter.com/alfiecg_dev/) — the multi-signer signature quirk that made TrollStore possible
+- Google Threat Analysis Group, [@alfiecg_dev](https://twitter.com/alfiecg_dev/) — CoreTrust bug
 - @lunotech11, @SerenaKit, @tylinux, @TheRealClarity, @dhinakg, @khanhduytran0 — various contributions
 - @ProcursusTeam — uicache, ldid; @cstar_ow — uicache; @saurik — ldid
+
+TrollStore is NOT for piracy.
