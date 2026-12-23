@@ -32,7 +32,6 @@ let squircle = squirclePath(in: rect)
 
 // Purple gradient: cooler violet top -> deeper purple bottom.
 ctx.saveGState()
-squircle.addClip()
 let cs = CGColorSpaceCreateDeviceRGB()
 let grad = CGGradient(colorsSpace: cs, colors: [
     CGColor(red: 0.62, green: 0.35, blue: 0.96, alpha: 1), // top: cool violet
@@ -48,16 +47,11 @@ let sheen = CGGradient(colorsSpace: cs, colors: [
 ctx.drawLinearGradient(sheen, start: CGPoint(x: size / 2, y: size), end: CGPoint(x: size / 2, y: size * 0.55), options: [])
 ctx.restoreGState()
 
-// Inner soft edge (glass-like rim light).
-ctx.saveGState()
-ctx.addPath(squircle.cgPath)
-ctx.setLineWidth(size * 0.01)
-ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.12))
-ctx.strokePath()
-ctx.restoreGState()
+// Full-bleed: no squircle clip, no baked rim — SpringBoard masks and
+// segments the flat icon into glass layers itself.
 
-// Glyph: arrowshape.down.fill in SF Symbols, white, ~55% of canvas.
-let config = NSImage.SymbolConfiguration(pointSize: size * 0.55, weight: .bold)
+// Glyph: arrowshape.down.fill in SF Symbols, white, ~62% of canvas.
+let config = NSImage.SymbolConfiguration(pointSize: size * 0.62, weight: .bold)
 if let base = NSImage(systemSymbolName: "arrowshape.down.fill", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
     let tw = base.size.width, th = base.size.height
     let tinted = NSImage(size: NSSize(width: tw, height: th))
