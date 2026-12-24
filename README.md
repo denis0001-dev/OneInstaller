@@ -7,6 +7,12 @@ It does not use (and cannot use) the AMFI/CoreTrust multi-signer bug the origina
 
 Supported versions: iOS 26.0+ on a jailbroken device (deployment target 26.0, built against the iOS 27.2 SDK, arm64e on device, arm64 on the simulator).
 
+> [!WARNING]
+> It has been tested ONLY on OneiOS (iOS 27.2) and the Xcode simulator (limited functionality, it is used mainly for UI testing).
+> IT IS NOT GUARANTEED that it will work anywhere else, and most likely will not without changes.
+> Feel free to open a pull request if you want to improve support for other iOS ports and potentially future iOS 26+ jailbreaks.
+
+
 ## What changed from TrollStore Lite
 
 - Full SwiftUI rewrite of the app: tab bar (Apps / Settings), liquid-glass materials throughout.
