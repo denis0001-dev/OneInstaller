@@ -1,13 +1,12 @@
 <p align="center"><img src="tools/icon-preview.png" width="160" alt="OneInstaller icon"></p>
 <h1 align="center">OneInstaller</h1>
 
-OneInstaller is a fork of [TrollStore Lite](https://github.com/opa334/TrollStore) rebuilt for already-jailbroken iOS 26+ devices with the Liquid Glass design language: a full SwiftUI UI, the system search tab, and a refreshed settings screen. It is primarily built for [OneiOS](https://github.com/akshaynexus/OneiOS), the iOS-on-Android port where XNU runs as a process on top of an Android kernel.
+OneInstaller is a fork of [TrollStore Lite](https://github.com/opa334/TrollStore) rebuilt for jailbroken iOS 26+ devices with the Liquid Glass design language: a full SwiftUI UI, the system search tab, and a refreshed settings screen. It is primarily built for [OneiOS](https://github.com/akshaynexus/OneiOS), the iOS-on-Android port where XNU runs as a process on top of an Android kernel.
 
 It does not use and cannot use the AMFI/CoreTrust multi-signer bug the original TrollStore relies on — it doesn't exist on iOS 26+. 
-Instead, on a jailbroken device everything runs with root: `trollstorehelper` spawns as `root`, 
-IPAs are resigned with `ldid` and installed through `MobileContainerManager` + `uicache`.
+Instead, `trollstorehelper` spawns as `root`, IPAs are resigned with `ldid` and installed through `MobileContainerManager` + `uicache`.
 
-Supported versions: iOS 26.0+ on a jailbroken device (deployment target 26.0, built against the iOS 27.2 SDK).
+At the time of writing, no iOS 26+ jailbreaks exist, so it can't be installed on a real iPhone.
 
 > [!WARNING]
 > It has been tested ONLY on OneiOS (iOS 27.2) and the Xcode simulator (limited functionality, it is used mainly for UI testing).
@@ -21,6 +20,23 @@ Supported versions: iOS 26.0+ on a jailbroken device (deployment target 26.0, bu
 - Settings rebuilt: Appearance (Explanations, off by default and persisted reliably), Security (URL scheme toggle, unified install-confirmation alert picker), Methods (installd / Custom pickers), About.
 - Confirmations are proper two-button SwiftUI alerts.
 - Error-181 LaunchServices patches kept in `RootHelper/{devmode,uicache}.m`.
+
+## Installing
+
+Simply install the deb from [releases](https://github.com/denis0001-dev/OneInstaller/releases/latest) `TrollStoreLite/packages/` with your package manager. A jailbreak is required.
+
+## Features
+
+### Persistence Helper
+
+`trollstorehelper` runs as root, so OneInstaller and its installed apps re-register as "System" after an icon-cache reload. The helper mechanism from TrollStore is kept as-is.
+
+### URL Scheme
+
+OneInstaller replaces the system URL scheme "apple-magnifier":
+
+- `apple-magnifier://install?url=<URL_to_IPA>`
+- `apple-magnifier://enable-jit?bundle-id=<Bundle_ID>`
 
 ## Building
 
@@ -45,26 +61,10 @@ make TARGET=simulator:clang:27.2:26.0 ARCHS=arm64 \
 
 `librootstub.o` stubs `libroot_dyn_jbrootpath` for the simulator.
 
-## Installing
-
-On a jailbroken iOS 26+ device (OneiOS, or any root-capable jailbreak), install the deb from [releases](https://github.com/denis0001-dev/OneInstaller/releases/latest) `TrollStoreLite/packages/` with your package manager.
-
-## Persistence Helper
-
-On a jailbroken device `trollstorehelper` runs as root, so OneInstaller and its installed apps re-register as "System" after an icon-cache reload. The helper mechanism from TrollStore is kept as-is.
-
-## URL Scheme
-
-OneInstaller replaces the system URL scheme "apple-magnifier":
-
-- `apple-magnifier://install?url=<URL_to_IPA>`
-- `apple-magnifier://enable-jit?bundle-id=<Bundle_ID>`
-
-## Features
-
+## Entitlements
 The binaries inside an IPA can have arbitrary entitlements, resign them with ldid (`ldid -S<path/to/entitlements.plist> <path/to/binary>`) and OneInstaller preserves them when resigning with the root certificate on installation.
 
-### Banned entitlements
+### Banned
 
 iOS 15 on A12+ bans these three entitlements related to running unsigned code; apps signed with them crash on launch:
 
