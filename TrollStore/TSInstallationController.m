@@ -138,50 +138,62 @@ NSString * const TSInstallProgressNotification = @"TSInstallProgressNotification
 
 + (void)handleAppInstallFromRemoteURL:(NSURL*)remoteURL completion:(void (^)(BOOL, NSError*))completionBlock
 {
-	NSURLRequest* downloadRequest = [NSURLRequest requestWithURL:remoteURL];
+    if(!remoteURL || !remoteURL.scheme.length) {
+        NSError* error = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorBadURL userInfo:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Error" message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleDefault handler:nil]];
+            [TSPresentationDelegate presentViewController:alert animated:YES completion:nil];
+            if(completionBlock) completionBlock(NO, error);
+        });
+        return;
+    }
 
-	dispatch_async(dispatch_get_main_queue(), ^
-	{
-		NSURLSessionDownloadTask* downloadTask = [NSURLSession.sharedSession downloadTaskWithRequest:downloadRequest completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error)
-		{
-			dispatch_async(dispatch_get_main_queue(), ^
-			{
-				[TSPresentationDelegate stopActivityWithCompletion:^
-				{
-					if(error)
-					{
-						UIAlertController* errorAlert = [UIAlertController alertControllerWithTitle:@"Error" message:[NSString stringWithFormat:@"Error downloading app: %@", error] preferredStyle:UIAlertControllerStyleAlert];
-						UIAlertAction* closeAction = [UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleDefault handler:nil];
-						[errorAlert addAction:closeAction];
-
-						[TSPresentationDelegate presentViewController:errorAlert animated:YES completion:^
-						{
-							if(completionBlock) completionBlock(NO, error);
-						}];
-					}
-					else
-					{
-						NSString* tmpIpaPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"tmp.ipa"];
-						[[NSFileManager defaultManager] removeItemAtPath:tmpIpaPath error:nil];
-						[[NSFileManager defaultManager] moveItemAtPath:location.path toPath:tmpIpaPath error:nil];
-						[self presentInstallationAlertIfEnabledForFile:tmpIpaPath isRemoteInstall:YES completion:^(BOOL success, NSError* error)
-						{
-							// The temp IPA must survive until the user confirms; it is
-							// cleaned up at the start of the next remote download.
-							if(completionBlock) completionBlock(success, error);
-						}];
-					}
-				}];
-			});
-		}];
-
-		[TSPresentationDelegate startActivity:@"Downloading" withCancelHandler:^
-		{
-			[downloadTask cancel];
-		}];
-
-		[downloadTask resume];
-	});
+    NSURLRequest* downloadRequest = [NSURLRequest requestWithURL:remoteURL];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSURLSessionDownloadTask* downloadTask = [NSURLSession.sharedSession downloadTaskWithRequest:downloadRequest completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
+            NSError* downloadError = error;
+            NSString* tmpIpaPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"tmp.ipa"];
+            if(!downloadError && [response isKindOfClass:NSHTTPURLResponse.class]) {
+                NSInteger status = ((NSHTTPURLResponse*)response).statusCode;
+                if(status < 200 || status >= 300) {
+                    downloadError = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorBadServerResponse
+                                                    userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"The server returned HTTP %ld.", (long)status]}];
+                }
+            }
+            if(!downloadError) {
+                if(!location) {
+                    downloadError = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCannotCreateFile userInfo:nil];
+                } else {
+                    NSFileManager* fm = NSFileManager.defaultManager;
+                    if([fm fileExistsAtPath:tmpIpaPath]) [fm removeItemAtPath:tmpIpaPath error:&downloadError];
+                    // NSURLSession removes its temporary file when this completion
+                    // handler returns. Move it before dispatching to the main queue.
+                    if(!downloadError) [fm moveItemAtPath:location.path toPath:tmpIpaPath error:&downloadError];
+                }
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [TSPresentationDelegate stopActivityWithCompletion:^{
+                    if(downloadError) {
+                        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Error" message:[NSString stringWithFormat:@"Error downloading app: %@", downloadError.localizedDescription] preferredStyle:UIAlertControllerStyleAlert];
+                        [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleDefault handler:nil]];
+                        [TSPresentationDelegate presentViewController:alert animated:YES completion:^{
+                            if(completionBlock) completionBlock(NO, downloadError);
+                        }];
+                    } else {
+                        [self presentInstallationAlertIfEnabledForFile:tmpIpaPath isRemoteInstall:YES completion:^(BOOL success, NSError* installError) {
+                            // The IPA must survive until the user confirms.
+                            if(completionBlock) completionBlock(success, installError);
+                        }];
+                    }
+                }];
+            });
+        }];
+        [TSPresentationDelegate startActivity:@"Downloading" withCancelHandler:^{
+            [downloadTask cancel];
+        }];
+        [downloadTask resume];
+    });
 }
 
 + (void)installLdid

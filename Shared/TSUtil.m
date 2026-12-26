@@ -2,6 +2,13 @@
 
 #import <Foundation/Foundation.h>
 #import <spawn.h>
+#import <poll.h>
+#import <errno.h>
+#import <sys/wait.h>
+#import <unistd.h>
+#import <string.h>
+
+extern char **environ;
 #import <sys/sysctl.h>
 #import <mach-o/dyld.h>
 #import <libroot.h>
@@ -96,135 +103,116 @@ void printMultilineNSString(NSString* stringToPrint)
 	}
 }
 
+static NSString* stringFromProcessOutput(NSData* data)
+{
+    NSString* text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return text ?: [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] ?: @"";
+}
+
 int spawnRoot(NSString* path, NSArray* args, NSString** stdOut, NSString** stdErr)
 {
-	NSMutableArray* argsM = args.mutableCopy ?: [NSMutableArray new];
-	[argsM insertObject:path atIndex:0];
-	
-	NSUInteger argCount = [argsM count];
-	char **argsC = (char **)malloc((argCount + 1) * sizeof(char*));
+    if(stdOut) *stdOut = @"";
+    if(stdErr) *stdErr = @"";
 
-	for (NSUInteger i = 0; i < argCount; i++)
-	{
-		argsC[i] = strdup([[argsM objectAtIndex:i] UTF8String]);
-	}
-	argsC[argCount] = NULL;
+    NSMutableArray* fullArgs = args.mutableCopy ?: [NSMutableArray new];
+    if(!path) {
+        if(stdErr) *stdErr = @"The helper path is missing.";
+        return TSRootSpawnFailed;
+    }
+    [fullArgs insertObject:path atIndex:0];
+    NSUInteger count = fullArgs.count;
+    char** argv = (char**)calloc(count + 1, sizeof(char*));
+    if(!argv) {
+        if(stdErr) *stdErr = @"Could not allocate helper arguments.";
+        return TSRootSpawnFailed;
+    }
+    for(NSUInteger i = 0; i < count; i++) argv[i] = strdup([fullArgs[i] UTF8String]);
 
-	posix_spawnattr_t attr;
-	posix_spawnattr_init(&attr);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_set_persona_np(&attr, 99, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE);
+    posix_spawnattr_set_persona_uid_np(&attr, 0);
+    posix_spawnattr_set_persona_gid_np(&attr, 0);
 
-	posix_spawnattr_set_persona_np(&attr, 99, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE);
-	posix_spawnattr_set_persona_uid_np(&attr, 0);
-	posix_spawnattr_set_persona_gid_np(&attr, 0);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    int pipes[2][2] = {{-1, -1}, {-1, -1}};
+    BOOL capture[2] = {stdOut != NULL, stdErr != NULL};
+    int setupError = 0;
+    for(int i = 0; i < 2; i++) {
+        if(!capture[i]) continue;
+        if(pipe(pipes[i]) != 0) { setupError = errno; break; }
+        int e = posix_spawn_file_actions_adddup2(&actions, pipes[i][1], i == 0 ? STDOUT_FILENO : STDERR_FILENO);
+        if(!e) e = posix_spawn_file_actions_addclose(&actions, pipes[i][0]);
+        if(!e && pipes[i][1] != (i == 0 ? STDOUT_FILENO : STDERR_FILENO))
+            e = posix_spawn_file_actions_addclose(&actions, pipes[i][1]);
+        if(e) { setupError = e; break; }
+    }
 
-	posix_spawn_file_actions_t action;
-	posix_spawn_file_actions_init(&action);
+    pid_t pid = -1;
+    int spawnError = setupError ?: posix_spawn(&pid, path.fileSystemRepresentation, &actions, &attr, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attr);
+    for(NSUInteger i = 0; i < count; i++) free(argv[i]);
+    free(argv);
 
-	int outErr[2];
-	if(stdErr)
-	{
-		pipe(outErr);
-		posix_spawn_file_actions_adddup2(&action, outErr[1], STDERR_FILENO);
-		posix_spawn_file_actions_addclose(&action, outErr[0]);
-	}
+    for(int i = 0; i < 2; i++) {
+        if(pipes[i][1] >= 0) { close(pipes[i][1]); pipes[i][1] = -1; }
+    }
+    if(spawnError) {
+        for(int i = 0; i < 2; i++) if(pipes[i][0] >= 0) close(pipes[i][0]);
+        NSString* message = [NSString stringWithFormat:@"Could not launch helper %@ (error %d: %s).", path, spawnError, strerror(spawnError)];
+        NSLog(@"%@", message);
+        if(stdErr) *stdErr = message;
+        return TSRootSpawnFailed;
+    }
 
-	int out[2];
-	if(stdOut)
-	{
-		pipe(out);
-		posix_spawn_file_actions_adddup2(&action, out[1], STDOUT_FILENO);
-		posix_spawn_file_actions_addclose(&action, out[0]);
-	}
-	
-	pid_t task_pid;
-	int status = -200;
-	int spawnError = posix_spawn(&task_pid, [path UTF8String], &action, &attr, (char* const*)argsC, NULL);
-	posix_spawnattr_destroy(&attr);
-	for (NSUInteger i = 0; i < argCount; i++)
-	{
-		free(argsC[i]);
-	}
-	free(argsC);
-	
-	if(spawnError != 0)
-	{
-		NSLog(@"posix_spawn error %d\n", spawnError);
-		return spawnError;
-	}
+    // Drain both streams while the child runs. Waiting first can deadlock
+    // when the helper fills a pipe, and reading one stream first can do the same.
+    NSMutableData* output[2] = {[NSMutableData data], [NSMutableData data]};
+    struct pollfd fds[2] = {
+        { .fd = pipes[0][0], .events = POLLIN },
+        { .fd = pipes[1][0], .events = POLLIN }
+    };
+    int active = (capture[0] ? 1 : 0) + (capture[1] ? 1 : 0);
+    int captureError = 0;
+    while(active > 0) {
+        int ready = poll(fds, 2, -1);
+        if(ready < 0 && errno == EINTR) continue;
+        if(ready < 0) { captureError = errno; break; }
+        for(int i = 0; i < 2; i++) {
+            if(fds[i].fd < 0 || !fds[i].revents) continue;
+            char buffer[8192];
+            ssize_t n = read(fds[i].fd, buffer, sizeof(buffer));
+            if(n > 0) { [output[i] appendBytes:buffer length:(NSUInteger)n]; continue; }
+            if(n < 0 && errno == EINTR) continue;
+            if(n < 0) captureError = errno;
+            close(fds[i].fd);
+            fds[i].fd = -1;
+            active--;
+        }
+    }
+    for(int i = 0; i < 2; i++) if(fds[i].fd >= 0) close(fds[i].fd);
+    if(stdOut) *stdOut = stringFromProcessOutput(output[0]);
+    if(stdErr) *stdErr = stringFromProcessOutput(output[1]);
 
-	__block volatile BOOL _isRunning = YES;
-	NSMutableString* outString = [NSMutableString new];
-	NSMutableString* errString = [NSMutableString new];
-	dispatch_semaphore_t sema = 0;
-	dispatch_queue_t logQueue;
-	if(stdOut || stdErr)
-	{
-		logQueue = dispatch_queue_create("com.opa334.TrollStore.LogCollector", NULL);
-		sema = dispatch_semaphore_create(0);
-
-		int outPipe = out[0];
-		int outErrPipe = outErr[0];
-
-		__block BOOL outEnabled = (BOOL)stdOut;
-		__block BOOL errEnabled = (BOOL)stdErr;
-		dispatch_async(logQueue, ^
-		{
-			while(_isRunning)
-			{
-				@autoreleasepool
-				{
-					if(outEnabled)
-					{
-						[outString appendString:getNSStringFromFile(outPipe)];
-					}
-					if(errEnabled)
-					{
-						[errString appendString:getNSStringFromFile(outErrPipe)];
-					}
-				}
-			}
-			dispatch_semaphore_signal(sema);
-		});
-	}
-
-	do
-	{
-		if (waitpid(task_pid, &status, 0) != -1) {
-			NSLog(@"Child status %d", WEXITSTATUS(status));
-		} else
-		{
-			perror("waitpid");
-			_isRunning = NO;
-			return -222;
-		}
-	} while (!WIFEXITED(status) && !WIFSIGNALED(status));
-
-	_isRunning = NO;
-	if(stdOut || stdErr)
-	{
-		if(stdOut)
-		{
-			close(out[1]);
-		}
-		if(stdErr)
-		{
-			close(outErr[1]);
-		}
-
-		// wait for logging queue to finish
-		dispatch_semaphore_wait(sema, DISPATCH_TIME_FOREVER);
-
-		if(stdOut)
-		{
-			*stdOut = outString.copy;
-		}
-		if(stdErr)
-		{
-			*stdErr = errString.copy;
-		}
-	}
-
-	return WEXITSTATUS(status);
+    int status = 0;
+    pid_t waited;
+    do { waited = waitpid(pid, &status, 0); } while(waited < 0 && errno == EINTR);
+    if(waited < 0 || captureError) {
+        int e = captureError ?: errno;
+        NSString* message = [NSString stringWithFormat:@"Helper process handling failed (error %d: %s).", e, strerror(e)];
+        if(stdErr) *stdErr = [*stdErr stringByAppendingFormat:@"\n%@", message];
+        NSLog(@"%@", message);
+        return TSRootCaptureFailed;
+    }
+    if(WIFSIGNALED(status)) {
+        NSString* message = [NSString stringWithFormat:@"Helper terminated by signal %d.", WTERMSIG(status)];
+        if(stdErr) *stdErr = [*stdErr stringByAppendingFormat:@"\n%@", message];
+        NSLog(@"%@", message);
+        return TSRootSignaled;
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : TSRootCaptureFailed;
 }
 
 void enumerateProcessesUsingBlock(void (^enumerator)(pid_t pid, NSString* executablePath, BOOL* stop))

@@ -25,6 +25,17 @@ At the time of writing, no iOS 26+ jailbreaks exist, so it can't be installed on
 
 Simply install the deb from [releases](https://github.com/denis0001-dev/OneInstaller/releases/latest) `TrollStoreLite/packages/` with your package manager. A jailbreak is required.
 
+The app bundle must contain an executable `trollstorehelper` beside
+`TrollStoreLite`. Building the app target alone does not build or copy the
+helper. Use the repository's `make make_trollstore_lite` target for a device
+package. If the helper cannot launch, Copy Debug Log includes its path and the
+spawn error. Installation failures also include the helper's exit status and
+captured standard output and standard error.
+
+URL installs move the downloaded IPA into the app's temporary directory before
+the download completion returns. HTTP errors and file-move failures are shown
+before the confirmation sheet opens.
+
 ## Features
 
 ### Persistence Helper

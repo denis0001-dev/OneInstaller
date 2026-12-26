@@ -28,6 +28,13 @@ extern BOOL shouldRegisterAsUserByDefault(void);
 extern NSString* rootHelperPath(void);
 extern NSString* getNSStringFromFile(int fd);
 extern void printMultilineNSString(NSString* stringToPrint);
+// Negative values distinguish helper launch and process management failures
+// from the helper's own installation error codes.
+enum {
+    TSRootSpawnFailed = -223,
+    TSRootCaptureFailed = -224,
+    TSRootSignaled = -225
+};
 extern int spawnRoot(NSString* path, NSArray* args, NSString** stdOut, NSString** stdErr);
 extern void killall(NSString* processName, BOOL softly);
 extern void respring(void);

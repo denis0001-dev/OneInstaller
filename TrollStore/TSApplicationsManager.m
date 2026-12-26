@@ -209,6 +209,19 @@ static void TSPostProgress(NSString *status)
         break;
         case 185:
         errorDescription = @"Failed to sign the app. The CoreTrust bypass returned a non zero status code.";
+        break;
+        case TSRootSpawnFailed:
+        errorDescription = @"The installation helper could not be launched. Check that trollstorehelper is present and executable in the app bundle.";
+        break;
+        case TSRootCaptureFailed:
+        errorDescription = @"The installation helper's output or process status could not be read.";
+        break;
+        case TSRootSignaled:
+        errorDescription = @"The installation helper terminated unexpectedly.";
+        break;
+        default:
+        errorDescription = [NSString stringWithFormat:@"The installation helper failed with status %d.", code];
+        break;
     }
 
     NSError* error = [NSError errorWithDomain:TrollStoreErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey : errorDescription}];
@@ -239,7 +252,14 @@ static void TSPostProgress(NSString *status)
     [args addObject:pathToIpa];
 
     TSPostProgress(@"Installing with trollstorehelper…");
-    int ret = spawnRoot(rootHelperPath(), args, nil, logOut);
+    NSString* stdoutLog = nil;
+    NSString* stderrLog = nil;
+    int ret = spawnRoot(rootHelperPath(), args, &stdoutLog, &stderrLog);
+    if(logOut) {
+        *logOut = [NSString stringWithFormat:@"Helper status: %d\n%@%@",
+                   ret, stdoutLog.length ? [@"Standard output:\n" stringByAppendingFormat:@"%@\n", stdoutLog] : @"",
+                   stderrLog.length ? [@"Standard error:\n" stringByAppendingFormat:@"%@\n", stderrLog] : @""];
+    }
     [[NSNotificationCenter defaultCenter] postNotificationName:@"ApplicationsChanged" object:nil];
     return ret;
 }
