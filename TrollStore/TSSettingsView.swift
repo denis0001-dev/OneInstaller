@@ -26,7 +26,7 @@ enum TSPrefs {
         set { defaults.set(newValue, forKey: "installationMethod") }
     }
     static var uninstallationMethod: Int {
-        get { (defaults.object(forKey: "uninstallationMethod") as? Int) ?? 0 }
+        get { (defaults.object(forKey: "uninstallationMethod") as? Int) ?? 1 }
         set { defaults.set(newValue, forKey: "uninstallationMethod") }
     }
     static var installAlertConfig: Int {

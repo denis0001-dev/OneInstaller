@@ -12,6 +12,7 @@
 #import <mach-o/fat.h>
 #import "devmode.h"
 #import "jit.h"
+#import "cli.h"
 #ifdef TROLLSTORE_LITE
 #import "FAT.h"
 #import "MachO.h"
@@ -1137,78 +1138,45 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isTSUpdate,
 
 int uninstallApp(NSString* appPath, NSString* appId, BOOL useCustomMethod)
 {
-	BOOL deleteSuc = NO;
-	if(!appId && appPath)
+	if (!appPath) return 1;
+	if (!appId)
 	{
-		// Special case, something is wrong about this app
-		// Most likely the Info.plist is missing
-		// (Hopefully this never happens)
-		deleteSuc = [[NSFileManager defaultManager] removeItemAtPath:[appPath stringByDeletingLastPathComponent] error:nil];
-		registerPath(appPath, YES, YES);
-		return 0;
+		// A damaged bundle may lack Info.plist. Unregister it if LaunchServices still knows it.
+		LSApplicationProxy *proxy = [LSApplicationProxy applicationProxyForBundleURL:[NSURL fileURLWithPath:appPath]];
+		if (proxy && !registerPath(appPath, YES, YES)) return 1;
+		BOOL deleted = [[NSFileManager defaultManager] removeItemAtPath:[appPath stringByDeletingLastPathComponent] error:nil];
+		if (deleted) cleanRestrictions();
+		return deleted ? 0 : 1;
 	}
 
-	if(appId)
-	{
-		LSApplicationProxy* appProxy = [LSApplicationProxy applicationProxyForIdentifier:appId];
-
-		// delete data container
-		if (appProxy.dataContainerURL) {
-			[[NSFileManager defaultManager] removeItemAtURL:appProxy.dataContainerURL error:nil];
-		}
-
-		// delete group container paths
-		[[appProxy groupContainerURLs] enumerateKeysAndObjectsUsingBlock:^(NSString* groupId, NSURL* groupURL, BOOL* stop)
-		{
-			// If another app still has this group, don't delete it
-			NSArray<LSApplicationProxy*>* appsWithGroup = applicationsWithGroupId(groupId);
-			if(appsWithGroup.count > 1)
-			{
-				NSLog(@"[uninstallApp] not deleting %@, appsWithGroup.count:%lu", groupURL, appsWithGroup.count);
-				return;
-			}
-
-			NSLog(@"[uninstallApp] deleting %@", groupURL);
-			[[NSFileManager defaultManager] removeItemAtURL:groupURL error:nil];
-		}];
-
-		// delete app plugin paths
-		for(LSPlugInKitProxy* pluginProxy in appProxy.plugInKitPlugins)
-		{
-			NSURL* pluginURL = pluginProxy.dataContainerURL;
-			if(pluginURL)
-			{
-				NSLog(@"[uninstallApp] deleting %@", pluginURL);
-				[[NSFileManager defaultManager] removeItemAtURL:pluginURL error:nil];
-			}
-		}
-
-		BOOL systemMethodSuccessful = NO;
-		if(!useCustomMethod)
-		{
-			systemMethodSuccessful = [[LSApplicationWorkspace defaultWorkspace] uninstallApplication:appId withOptions:nil];
-		}
-
-		if(!systemMethodSuccessful)
-		{
-			deleteSuc = [[NSFileManager defaultManager] removeItemAtPath:[appPath stringByDeletingLastPathComponent] error:nil];
-			registerPath(appPath, YES, YES);
-		}
-		else
-		{
-			deleteSuc = systemMethodSuccessful;
-		}
-	}
-
-	if(deleteSuc)
+	LSApplicationProxy *appProxy = [LSApplicationProxy applicationProxyForIdentifier:appId];
+	if (!useCustomMethod && [[LSApplicationWorkspace defaultWorkspace] uninstallApplication:appId withOptions:nil])
 	{
 		cleanRestrictions();
 		return 0;
 	}
-	else
+
+	// Capture container URLs and group ownership before unregistering the proxy.
+	NSURL *dataURL = appProxy.dataContainerURL;
+	NSMutableArray<NSURL *> *cleanupURLs = [NSMutableArray new];
+	[appProxy.groupContainerURLs enumerateKeysAndObjectsUsingBlock:^(NSString *groupId, NSURL *groupURL, BOOL *stop) {
+		if (applicationsWithGroupId(groupId).count <= 1 && groupURL) [cleanupURLs addObject:groupURL];
+	}];
+	for (LSPlugInKitProxy *plugin in appProxy.plugInKitPlugins)
 	{
-		return 1;
+		if (plugin.dataContainerURL) [cleanupURLs addObject:plugin.dataContainerURL];
 	}
+
+	// LaunchServices needs the bundle's Info.plist while unregistering.
+	// Keep the bundle and its data intact if it rejects the request.
+	if (!registerPath(appPath, YES, YES)) return 1;
+
+	NSFileManager *fm = NSFileManager.defaultManager;
+	if (dataURL) [fm removeItemAtURL:dataURL error:nil];
+	for (NSURL *url in cleanupURLs) [fm removeItemAtURL:url error:nil];
+	BOOL deleted = [fm removeItemAtPath:[appPath stringByDeletingLastPathComponent] error:nil];
+	if (deleted) cleanRestrictions();
+	return deleted ? 0 : 1;
 }
 
 int uninstallAppByPath(NSString* appPath, BOOL useCustomMethod)
@@ -1584,6 +1552,13 @@ int MAIN_NAME(int argc, char *argv[], char *envp[])
 			[args addObject:[NSString stringWithUTF8String:argv[i]]];
 		}
 
+		if ([[NSString stringWithUTF8String:argv[0]].lastPathComponent isEqualToString:@"oneinstaller"]) {
+			int status = 0;
+			NSArray *translated = oneInstallerCLIArguments(args, &status);
+			if (!translated) return status;
+			args = translated.mutableCopy;
+		}
+
 		NSLog(@"trollstorehelper invoked with arguments: %@", args);
 
 		int ret = 0;
@@ -1773,6 +1748,7 @@ int MAIN_NAME(int argc, char *argv[], char *envp[])
 #endif
 
 		NSLog(@"trollstorehelper returning %d", ret);
+		oneInstallerCLICleanup();
 		return ret;
 	}
 }

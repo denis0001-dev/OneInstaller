@@ -9,8 +9,15 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 
 NSString * const TSInstallConfirmNotification = @"TSInstallConfirmNotification";
 NSString * const TSInstallProgressNotification = @"TSInstallProgressNotification";
+// Accessed on the main queue.
+static NSURLSessionDownloadTask* gDownloadTask;
 
 @implementation TSInstallationController
+
++ (void)cancelDownload
+{
+	[gDownloadTask cancel];
+}
 
 + (void)performAppInstallFromFile:(NSString*)pathToIPA forceInstall:(BOOL)force completion:(void (^)(int, NSString*))completion
 {
@@ -27,9 +34,13 @@ NSString * const TSInstallProgressNotification = @"TSInstallProgressNotification
 
 + (void)handleAppInstallFromFile:(NSString*)pathToIPA forceInstall:(BOOL)force completion:(void (^)(BOOL, NSError*))completionBlock
 {
-	[self performAppInstallFromFile:pathToIPA forceInstall:force completion:^(int ret, NSString* log) {
-		[self presentAppInstallResult:ret log:log fromFile:pathToIPA completion:completionBlock];
-	}];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[[NSNotificationCenter defaultCenter] postNotificationName:@"TSInstallProgressStartedNotification" object:nil];
+		[self performAppInstallFromFile:pathToIPA forceInstall:force completion:^(int ret, NSString* log) {
+			[[NSNotificationCenter defaultCenter] postNotificationName:@"TSInstallProgressFinishedNotification" object:nil];
+			[self presentAppInstallResult:ret log:log fromFile:pathToIPA completion:completionBlock];
+		}];
+	});
 }
 
 + (void)presentAppInstallResult:(int)ret log:(NSString*)log fromFile:(NSString*)pathToIPA completion:(void (^)(BOOL, NSError*))completionBlock
@@ -156,6 +167,10 @@ NSString * const TSInstallProgressNotification = @"TSInstallProgressNotification
 
     NSURLRequest* downloadRequest = [NSURLRequest requestWithURL:remoteURL];
     dispatch_async(dispatch_get_main_queue(), ^{
+        if(gDownloadTask) {
+            if(completionBlock) completionBlock(NO, [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorResourceUnavailable userInfo:nil]);
+            return;
+        }
         NSURLSessionDownloadTask* downloadTask = [NSURLSession.sharedSession downloadTaskWithRequest:downloadRequest completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
             NSError* downloadError = error;
             NSString* tmpIpaPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"tmp.ipa"];
@@ -178,25 +193,28 @@ NSString * const TSInstallProgressNotification = @"TSInstallProgressNotification
                 }
             }
             dispatch_async(dispatch_get_main_queue(), ^{
-                [TSPresentationDelegate stopActivityWithCompletion:^{
-                    if(downloadError) {
-                        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Error" message:[NSString stringWithFormat:@"Error downloading app: %@", downloadError.localizedDescription] preferredStyle:UIAlertControllerStyleAlert];
-                        [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleDefault handler:nil]];
-                        [TSPresentationDelegate presentViewController:alert animated:YES completion:^{
-                            if(completionBlock) completionBlock(NO, downloadError);
-                        }];
-                    } else {
-                        [self presentInstallationAlertIfEnabledForFile:tmpIpaPath isRemoteInstall:YES completion:^(BOOL success, NSError* installError) {
-                            // The IPA must survive until the user confirms.
-                            if(completionBlock) completionBlock(success, installError);
-                        }];
-                    }
-                }];
+                gDownloadTask = nil;
+                [[NSNotificationCenter defaultCenter] postNotificationName:@"TSDownloadProgressFinishedNotification" object:nil];
+                if([downloadError.domain isEqualToString:NSURLErrorDomain] && downloadError.code == NSURLErrorCancelled) {
+                    if(completionBlock) completionBlock(NO, downloadError);
+                    return;
+                }
+                if(downloadError) {
+                    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Error" message:[NSString stringWithFormat:@"Error downloading app: %@", downloadError.localizedDescription] preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleDefault handler:nil]];
+                    [TSPresentationDelegate presentViewController:alert animated:YES completion:^{
+                        if(completionBlock) completionBlock(NO, downloadError);
+                    }];
+                } else {
+                    [self presentInstallationAlertIfEnabledForFile:tmpIpaPath isRemoteInstall:YES completion:^(BOOL success, NSError* installError) {
+                        // The IPA must survive until the user confirms.
+                        if(completionBlock) completionBlock(success, installError);
+                    }];
+                }
             });
         }];
-        [TSPresentationDelegate startActivity:@"Downloading" withCancelHandler:^{
-            [downloadTask cancel];
-        }];
+        gDownloadTask = downloadTask;
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"TSDownloadProgressStartedNotification" object:nil];
         [downloadTask resume];
     });
 }

@@ -18,7 +18,8 @@ At the time of writing, no iOS 26+ jailbreaks exist, so it can't be installed on
 - Full SwiftUI rewrite of the app: tab bar (Apps / Settings), liquid-glass materials throughout.
 - Official iOS 26 search: `Tab(role: .search)` at the trailing end of the tab bar with `.tabViewSearchActivation(.searchTabSelection)`.
 - Settings rebuilt: Appearance (Explanations, off by default and persisted reliably), Security (URL scheme toggle, unified install-confirmation alert picker), Methods (installd / Custom pickers), About.
-- Confirmations are proper two-button SwiftUI alerts.
+- Install confirmations use a bottom sheet. The Liquid Glass installation and download dialogs center their contents over the current tab. Installation shows live status and downloads can be cancelled. Apps and IPAs without an available icon use the system default app icon.
+- The Apps tab supports native pull-to-refresh, including when empty. It shows a loading indicator during the initial scan.
 - Error-181 LaunchServices patches kept in `RootHelper/{devmode,uicache}.m`.
 
 ## Installing
@@ -31,6 +32,37 @@ helper. Use the repository's `make make_trollstore_lite` target for a device
 package. If the helper cannot launch, Copy Debug Log includes its path and the
 spawn error. Installation failures also include the helper's exit status and
 captured standard output and standard error.
+
+On OneiOS, the GUI launches the root helper with iKernel's no-persona
+sentinel and root credentials. Explicit mobile and system personas caused
+MobileContainerManager to reject data-container creation with error 76,
+which surfaced as icon-cache error 181.
+
+The package also installs `/var/jb/bin/oneinstaller`. Run it as root, for
+example over SSH. It uses the same signing, container creation and LaunchServices
+registration code as the GUI.
+
+```sh
+oneinstaller install /path/to/App.ipa
+oneinstaller install https://example.com/App.ipa
+oneinstaller list
+oneinstaller info com.example.app
+oneinstaller uninstall com.example.app
+oneinstaller --help
+```
+
+Install defaults to the GUI's custom method. Use `--installd` for the
+placeholder method and `--force` to replace a conflicting installation.
+Custom uninstall is the default in the GUI and CLI. Use `uninstall --installd`
+to select the system method in the CLI. Custom uninstall unregisters the bundle with LaunchServices before
+removing it. If unregistration fails, the bundle and its data are retained.
+`refresh` refreshes registrations. `rebuild` also rebuilds the icon cache and
+restarts backboardd. The CLI exposes `enable-jit` and `url-scheme` as well.
+LaunchServices rescans can take tens of seconds. The helper prints progress to
+standard error while a rescan is running.
+
+The native OneiOS `phone ikernel install-guest-app` command also creates the
+CLI link when installing `OneInstaller.app`.
 
 URL installs move the downloaded IPA into the app's temporary directory before
 the download completion returns. HTTP errors and file-move failures are shown

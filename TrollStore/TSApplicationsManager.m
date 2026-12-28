@@ -285,7 +285,7 @@ static void TSPostProgress(NSString *status)
     [args addObject:@"uninstall"];
 
     NSNumber* uninstallationMethodToUseNum = [trollStoreUserDefaults() objectForKey:@"uninstallationMethod"];
-    int uninstallationMethodToUse = uninstallationMethodToUseNum ? uninstallationMethodToUseNum.intValue : 0;
+    int uninstallationMethodToUse = uninstallationMethodToUseNum ? uninstallationMethodToUseNum.intValue : 1;
     if(uninstallationMethodToUse == 1)
     {
         [args addObject:@"custom"];
@@ -319,7 +319,7 @@ static void TSPostProgress(NSString *status)
     [args addObject:@"uninstall-path"];
 
     NSNumber* uninstallationMethodToUseNum = [trollStoreUserDefaults() objectForKey:@"uninstallationMethod"];
-    int uninstallationMethodToUse = uninstallationMethodToUseNum ? uninstallationMethodToUseNum.intValue : 0;
+    int uninstallationMethodToUse = uninstallationMethodToUseNum ? uninstallationMethodToUseNum.intValue : 1;
     if(uninstallationMethodToUse == 1)
     {
         [args addObject:@"custom"];

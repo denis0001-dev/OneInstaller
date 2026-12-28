@@ -94,8 +94,12 @@ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
 
 	NSDictionary *appInfoPlist = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
 	NSString *appBundleID = [appInfoPlist objectForKey:@"CFBundleIdentifier"];
+	if (!appBundleID && unregister) {
+		appBundleID = [LSApplicationProxy applicationProxyForBundleURL:[NSURL fileURLWithPath:path]].bundleIdentifier;
+	}
 
-	if([immutableAppBundleIdentifiers() containsObject:appBundleID.lowercaseString]) return false;
+	if(appBundleID && [immutableAppBundleIdentifiers() containsObject:appBundleID.lowercaseString]) return false;
+	if(!unregister && !appBundleID) return false;
 
 	if (appBundleID && !unregister) {
 		// iOS 27's lsd rejects -[LSApplicationWorkspace registerApplicationDictionary:]
@@ -128,10 +132,13 @@ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
 			NSLog(@"Error: LaunchServices has no application database rescan on this build");
 			return false;
 		}
+		CFAbsoluteTime rescanStart = CFAbsoluteTimeGetCurrent();
+		NSLog(@"Rescanning LaunchServices for %@", appBundleID);
 		if (![workspace _LSPrivateRebuildApplicationDatabasesForSystemApps:YES internal:YES user:YES]) {
 			NSLog(@"Error: LaunchServices rejected the application database rescan for %@", path);
 			return false;
 		}
+		NSLog(@"LaunchServices rescan finished in %.1f seconds", CFAbsoluteTimeGetCurrent() - rescanStart);
 
 		NSString *standardizedPath = path.stringByResolvingSymlinksInPath.stringByStandardizingPath;
 		__block BOOL registered = NO;

@@ -6,12 +6,16 @@ import UniformTypeIdentifiers
 // localized-standard sort, and reload on install/uninstall notifications.
 final class TSAppsModel: ObservableObject {
     @Published var apps: [TSAppInfo] = []
+    @Published private(set) var isLoading = true
     @Published private(set) var icons: [String: UIImage] = [:]
     @Published var searchKey: String = "" { didSet { applyFilter() } }
 
     private var all: [TSAppInfo] = []
     private let observer = TSWorkspaceObserver()
     private var noteToken: NSObjectProtocol?
+    private var reloadInFlight = false
+    private var reloadAgain = false
+    private var reloadCompletions: [() -> Void] = []
 
     init() {
         observer.onChange = { [weak self] in self?.reload() }
@@ -25,7 +29,20 @@ final class TSAppsModel: ObservableObject {
         if let noteToken { NotificationCenter.default.removeObserver(noteToken) }
     }
 
-    func reload() {
+    func reload(completion: (() -> Void)? = nil) {
+        DispatchQueue.main.async {
+            if let completion { self.reloadCompletions.append(completion) }
+            if self.reloadInFlight {
+                if completion == nil { self.reloadAgain = true }
+                return
+            }
+            self.scanApps()
+        }
+    }
+
+    private func scanApps() {
+        reloadInFlight = true
+        isLoading = true
         DispatchQueue.global(qos: .userInitiated).async {
             let paths = (TSApplicationsManager.sharedInstance()!.installedAppPaths() as? [String]) ?? []
             var infos: [TSAppInfo] = []
@@ -37,7 +54,23 @@ final class TSAppsModel: ObservableObject {
             DispatchQueue.main.async {
                 self.all = infos
                 self.applyFilter()
+                if self.reloadAgain {
+                    self.reloadAgain = false
+                    self.scanApps()
+                    return
+                }
+                self.reloadInFlight = false
+                self.isLoading = false
+                let completions = self.reloadCompletions
+                self.reloadCompletions.removeAll()
+                completions.forEach { $0() }
             }
+        }
+    }
+
+    func refresh() async {
+        await withCheckedContinuation { continuation in
+            reload { continuation.resume() }
         }
     }
 
@@ -72,14 +105,7 @@ struct TSAppRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Group {
-                if let icon = model.icons[app.bundleIdentifier() ?? ""] {
-                    Image(uiImage: icon)
-                        .resizable().scaledToFit()
-                } else {
-                    Color.clear
-                }
-            }
+            TSAppIcon(image: model.icons[app.bundleIdentifier() ?? ""])
             .frame(width: 60, height: 60)
             .clipShape(RoundedRectangle(cornerRadius: 13.5, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 13.5, style: .continuous).strokeBorder(Color(uiColor: .label).opacity(0.1), lineWidth: 1))
@@ -101,6 +127,29 @@ struct TSInstallConfirmItem: Identifiable {
     let app: TSAppInfo
 }
 
+// UIKit supplies the default app icon for an unregistered identifier.
+struct TSAppIcon: View {
+    let image: UIImage?
+    private static let defaultImage = UIImage._applicationIconImage(
+        forBundleIdentifier: "org.oneios.OneInstaller.default-app-icon",
+        format: UIDevice.current.userInterfaceIdiom == .pad ? 8 : 10,
+        scale: UIScreen.main.scale
+    )
+
+    var body: some View {
+        Group {
+            if let icon = image ?? Self.defaultImage {
+                Image(uiImage: icon).resizable().scaledToFit()
+            } else {
+                Image(systemName: "app").resizable().scaledToFit()
+                    .padding(8)
+                    .foregroundStyle(.secondary)
+                    .background(Color(uiColor: .secondarySystemBackground))
+            }
+        }
+    }
+}
+
 // Holds the confirm sheet across view rebuilds so it never vanishes on its own.
 final class TSInstallPresenter: ObservableObject {
     @Published var confirm: TSInstallConfirmItem?
@@ -108,24 +157,38 @@ final class TSInstallPresenter: ObservableObject {
 
 struct TSAppsView: View {
     @ObservedObject var model: TSAppsModel
+    @State private var isPullRefreshing = false
 
     var body: some View {
-        Group {
-            if model.apps.isEmpty {
-                ContentUnavailableView(
-                    "No Apps",
-                    systemImage: "square.stack.3d.up",
-                    description: Text("Apps installed with OneInstaller will appear here.")
-                )
-            } else {
-                List(model.apps, id: \.self) { app in
-                    TSAppRow(app: app, model: model)
-                        .modifier(TSAppRowActions(app: app, model: model))
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) { TSAppActions.confirmUninstall(app) } label: { Label("Uninstall", systemImage: "trash") }
-                        }
+        List(model.apps, id: \.self) { app in
+            TSAppRow(app: app, model: model)
+                .modifier(TSAppRowActions(app: app, model: model))
+                .swipeActions(edge: .trailing) {
+                    Button(role: .destructive) { TSAppActions.confirmUninstall(app) } label: { Label("Uninstall", systemImage: "trash") }
                 }
-                .listStyle(.insetGrouped)
+        }
+        .listStyle(.insetGrouped)
+        .scrollBounceBehavior(.always, axes: .vertical)
+        .refreshable {
+            await MainActor.run { isPullRefreshing = true }
+            await model.refresh()
+            await MainActor.run { isPullRefreshing = false }
+        }
+        .overlay {
+            if model.apps.isEmpty {
+                if model.isLoading {
+                    if !isPullRefreshing {
+                        ProgressView("Loading apps…")
+                            .allowsHitTesting(false)
+                    }
+                } else {
+                    ContentUnavailableView(
+                        "No Apps",
+                        systemImage: "square.stack.3d.up",
+                        description: Text("Apps installed with OneInstaller will appear here.")
+                    )
+                    .allowsHitTesting(false)
+                }
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -154,10 +217,7 @@ struct TSAppsView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.startInstall(path) }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("TSInstallProgressNotification"))) { note in
-            installDialog?.update(note.userInfo?["status"] as? String ?? "")
-        }
-        .sheet(item: $presenter.confirm) { item in
+        .sheet(item: $presenter.confirm, onDismiss: beginPendingInstall) { item in
             NavigationStack {
                 ZStack(alignment: .bottom) {
                     List {
@@ -190,24 +250,17 @@ struct TSAppsView: View {
     @StateObject private var presenter = TSInstallPresenter()
     @State private var showURLPrompt = false
     @State private var urlText = ""
-    @State private var installDialog: TSInstallProgressDialog?
+    @State private var pendingInstall: String?
 
     private func startInstall(_ path: String) {
-        guard installDialog == nil else { return }
+        pendingInstall = path
         presenter.confirm = nil
-        let dialog = TSInstallProgressDialog()
-        installDialog = dialog
-        // Wait for the confirmation sheet to dismiss before presenting progress.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            TSPresentationDelegate.present(dialog, animated: true) {
-                TSInstallationController.performAppInstall(fromFile: path, forceInstall: false) { ret, log in
-                    dialog.dismiss(animated: true) {
-                        self.installDialog = nil
-                        TSInstallationController.presentAppInstallResult(ret, log: log, fromFile: path, completion: nil)
-                    }
-                }
-            }
-        }
+    }
+
+    private func beginPendingInstall() {
+        guard let path = pendingInstall else { return }
+        pendingInstall = nil
+        TSInstallationController.handleAppInstall(fromFile: path, forceInstall: false, completion: nil)
     }
 
     private func pickIPA() {
@@ -226,66 +279,6 @@ final class TSIPADelegate: NSObject, UIDocumentPickerDelegate {
     var onPick: ((String) -> Void)?
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         onPick?(urls.first?.path ?? "")
-    }
-}
-
-// Modal progress dialog: dimmed full-window backdrop, centered glass card with
-// a spinner and the live install status line.
-final class TSInstallProgressDialog: UIViewController
-{
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let statusLabel = UILabel()
-
-    override func viewDidLoad()
-    {
-        super.viewDidLoad()
-        modalPresentationStyle = .overFullScreen
-        view.backgroundColor = UIColor.black.withAlphaComponent(0.3)
-
-        let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-        card.layer.cornerRadius = 24
-        card.clipsToBounds = true
-        card.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(card)
-
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        spinner.startAnimating()
-        card.contentView.addSubview(spinner)
-
-        let title = UILabel()
-        title.text = "Installing"
-        title.font = .boldSystemFont(ofSize: 17)
-        title.textAlignment = .center
-        title.translatesAutoresizingMaskIntoConstraints = false
-        card.contentView.addSubview(title)
-
-        statusLabel.font = .systemFont(ofSize: 14)
-        statusLabel.textColor = .secondaryLabel
-        statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 0
-        statusLabel.text = "Starting…"
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        card.contentView.addSubview(statusLabel)
-
-        NSLayoutConstraint.activate([
-            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            card.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -80),
-            spinner.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 24),
-            spinner.centerXAnchor.constraint(equalTo: card.contentView.centerXAnchor),
-            title.topAnchor.constraint(equalTo: spinner.bottomAnchor, constant: 12),
-            title.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
-            title.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
-            statusLabel.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 6),
-            statusLabel.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
-            statusLabel.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
-            statusLabel.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -20),
-        ])
-    }
-
-    func update(_ status: String)
-    {
-        statusLabel.text = status
     }
 }
 
@@ -454,12 +447,9 @@ struct TSAppHeaderSection: View {
             HStack {
                 Spacer()
                 VStack(spacing: 12) {
-                    if let icon {
-                        Image(uiImage: icon)
-                            .resizable().scaledToFit()
-                            .frame(width: 110, height: 110)
-                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    }
+                    TSAppIcon(image: icon)
+                        .frame(width: 110, height: 110)
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     Text(app.displayName() ?? "")
                         .font(.title2.weight(.semibold))
                     Text(app.bundleIdentifier() ?? "")

@@ -11,6 +11,7 @@
 + (void)handleAppInstallFromFile:(NSString*)pathToIPA completion:(void (^)(BOOL, NSError*))completion;
 
 + (void)handleAppInstallFromRemoteURL:(NSURL*)remoteURL completion:(void (^)(BOOL, NSError*))completion;
++ (void)cancelDownload;
 
 // Simulator-only: give the IPA a fresh random bundle id, then run the exact
 // real-install flow (details alert -> Installing -> stored install).

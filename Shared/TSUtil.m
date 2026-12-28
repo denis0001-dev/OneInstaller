@@ -130,9 +130,10 @@ int spawnRoot(NSString* path, NSArray* args, NSString** stdOut, NSString** stdEr
 
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
-    // Container registration is for the mobile user. Keep the helper's
-    // credentials at root while selecting the mobile persona for MCM.
-    uid_t persona = [path isEqualToString:rootHelperPath()] ? 501 : 99;
+    // On OneiOS, MCM rejects data-container creation from a root helper
+    // carrying an explicit mobile or system persona. The iKernel no-persona
+    // sentinel lets MCM use the root caller's default identity.
+    uid_t persona = [path isEqualToString:rootHelperPath()] ? (uid_t)-1 : 99;
     posix_spawnattr_set_persona_np(&attr, persona, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE);
     posix_spawnattr_set_persona_uid_np(&attr, 0);
     posix_spawnattr_set_persona_gid_np(&attr, 0);

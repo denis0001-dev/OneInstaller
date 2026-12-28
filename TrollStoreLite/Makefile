@@ -20,3 +20,15 @@ TrollStoreLite_LDFLAGS = -L$(shell xcrun --sdk iphoneos --show-sdk-path)/usr/lib
 TrollStoreLite_CODESIGN_FLAGS = -Sentitlements.plist
 
 include $(THEOS_MAKE_PATH)/application.mk
+
+# The CLI is the same signed root helper, invoked under the name oneinstaller.
+# The package contains the helper copied by make_trollstore_lite.
+after-stage::
+	@test -x "$(THEOS_PROJECT_DIR)/Resources/trollstorehelper" || { echo "Build the root helper with make make_trollstore_lite first"; exit 1; }
+ifeq ($(THEOS_PACKAGE_SCHEME),rootless)
+	@mkdir -p "$(THEOS_STAGING_DIR)/bin"
+	@ln -sfn ../Applications/TrollStoreLite.app/trollstorehelper "$(THEOS_STAGING_DIR)/bin/oneinstaller"
+else
+	@mkdir -p "$(THEOS_STAGING_DIR)/var/jb/bin"
+	@ln -sfn /Applications/TrollStoreLite.app/trollstorehelper "$(THEOS_STAGING_DIR)/var/jb/bin/oneinstaller"
+endif

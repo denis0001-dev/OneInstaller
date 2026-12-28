@@ -351,8 +351,14 @@ extern UIImage* imageWithSize(UIImage* image, CGSize size);
 		imageVariant = 4;
 	}
 
-	CGImageRef liIcon = LICreateIconForImage([[self iconForSize:CGSizeMake(29,29)] CGImage], imageVariant, 0);
-	_cachedPreviewIcon = [[UIImage alloc] initWithCGImage:liIcon scale:screenScale orientation:0];;
+	UIImage *source = [self iconForSize:CGSizeMake(29,29)];
+	if (!source.CGImage) return nil;
+	CGImageRef liIcon = LICreateIconForImage(source.CGImage, imageVariant, 0);
+	if (liIcon)
+	{
+		_cachedPreviewIcon = [[UIImage alloc] initWithCGImage:liIcon scale:screenScale orientation:0];
+		CGImageRelease(liIcon);
+	}
 	return nil;
 }
 
