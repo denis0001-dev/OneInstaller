@@ -2,6 +2,9 @@
 
 @interface TSInstallationController : NSObject
 
++ (void)performAppInstallFromFile:(NSString*)pathToIPA forceInstall:(BOOL)force completion:(void (^)(int, NSString*))completion;
++ (void)presentAppInstallResult:(int)ret log:(NSString*)log fromFile:(NSString*)pathToIPA completion:(void (^)(BOOL, NSError*))completion;
+
 + (void)presentInstallationAlertIfEnabledForFile:(NSString*)pathToIPA isRemoteInstall:(BOOL)remoteInstall completion:(void (^)(BOOL, NSError*))completionBlock;
 
 + (void)handleAppInstallFromFile:(NSString*)pathToIPA forceInstall:(BOOL)force completion:(void (^)(BOOL, NSError*))completion;

@@ -259,6 +259,9 @@ BOOL isLdidInstalled(void)
 
 NSString *getLdidPath(void)
 {
+	// OneiOS exposes the rootless bootstrap at /var/jb without a libroot jailbreak marker.
+	NSString* oneiosPath = @"/var/jb/usr/bin/ldid";
+	if ([[NSFileManager defaultManager] isExecutableFileAtPath:oneiosPath]) return oneiosPath;
 	return JBROOT_PATH(@"/usr/bin/ldid");
 }
 
@@ -870,6 +873,24 @@ void applyPatchesToInfoDictionary(NSString* appPath)
 // 180: tried to sign app where the main binary is encrypted
 // 184: tried to sign app where an additional binary is encrypted
 
+// Keep the previous bundle until the replacement has been registered.
+static void restorePreviousBundle(NSURL *savedURL, NSURL *originalURL, NSURL *replacementURL)
+{
+	if (!savedURL) return;
+	NSFileManager *fm = [NSFileManager defaultManager];
+	if (replacementURL && [fm fileExistsAtPath:replacementURL.path]) {
+		NSError *error = nil;
+		if (![fm removeItemAtURL:replacementURL error:&error]) {
+			fprintf(stderr, "Could not remove replacement: %s\n", error.description.UTF8String);
+			return;
+		}
+	}
+	NSError *error = nil;
+	if (![fm moveItemAtURL:savedURL toURL:originalURL error:&error]) {
+		fprintf(stderr, "Previous app remains at %s: %s\n", savedURL.path.UTF8String, error.description.UTF8String);
+	}
+}
+
 int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isTSUpdate, BOOL useInstalldMethod, BOOL skipUICache)
 {
 	NSLog(@"[installApp force = %d]", force);
@@ -913,6 +934,8 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isTSUpdate,
 		};
 	}
 
+	NSURL *previousBundleURL = nil;
+	NSURL *savedBundleURL = nil;
 	MCMAppContainer* appContainer = [MCMAppContainer containerWithIdentifier:appId createIfNecessary:NO existed:nil error:nil];
 	if(appContainer)
 	{
@@ -946,10 +969,18 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isTSUpdate,
 
 		NSLog(@"[installApp] replacing existing app with new version");
 
-		// Delete existing .app directory if it exists
+		// Retain the old bundle until copying and registration both succeed.
 		if(appBundleURL)
 		{
-			[[NSFileManager defaultManager] removeItemAtURL:appBundleURL error:nil];
+			previousBundleURL = appBundleURL;
+			// A name without the .app suffix keeps LaunchServices from discovering it.
+			NSURL *backupURL = [bundleContainerURL URLByAppendingPathComponent:[@".oneinstaller-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+			NSError *moveError = nil;
+			if (![[NSFileManager defaultManager] moveItemAtURL:appBundleURL toURL:backupURL error:&moveError]) {
+				fprintf(stderr, "Could not preserve previous app bundle: %s\n", moveError.description.UTF8String);
+				return 178;
+			}
+			savedBundleURL = backupURL;
 		}
 
 		NSString* newAppBundlePath = [bundleContainerURL.path stringByAppendingPathComponent:appBundleToInstallPath.lastPathComponent];
@@ -961,6 +992,7 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isTSUpdate,
 		if(!suc)
 		{
 			NSLog(@"[installApp] Error copying new version during update: %@", copyError);
+			restorePreviousBundle(savedBundleURL, previousBundleURL, [NSURL fileURLWithPath:newAppBundlePath]);
 			return 178;
 		}
 	}
@@ -1051,6 +1083,7 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isTSUpdate,
 		if(!marked)
 		{
 			NSLog(@"[installApp] failed to mark %@ as TrollStore app by creating %@, error: %@", appId, trollStoreMarkURL.path, creationError);
+			restorePreviousBundle(savedBundleURL, previousBundleURL, findAppURLInBundleURL(appContainer.url));
 			return 177;
 		}
 	}
@@ -1061,8 +1094,18 @@ int installApp(NSString* appPackagePath, BOOL sign, BOOL force, BOOL isTSUpdate,
 	fixPermissionsOfAppBundle(updatedAppURL.path);
 	if (!skipUICache) {
 		if (!registerPath(updatedAppURL.path, 0, !shouldRegisterAsUserByDefault())) {
-			[[NSFileManager defaultManager] removeItemAtURL:appContainer.url error:nil];
+			if (savedBundleURL) {
+				restorePreviousBundle(savedBundleURL, previousBundleURL, updatedAppURL);
+			} else {
+				[[NSFileManager defaultManager] removeItemAtURL:appContainer.url error:nil];
+			}
 			return 181;
+		}
+	}
+	if (savedBundleURL) {
+		NSError *cleanupError = nil;
+		if (![[NSFileManager defaultManager] removeItemAtURL:savedBundleURL error:&cleanupError]) {
+			NSLog(@"[installApp] Could not remove previous bundle at %@: %@", savedBundleURL.path, cleanupError);
 		}
 	}
 

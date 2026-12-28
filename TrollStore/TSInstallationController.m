@@ -12,17 +12,29 @@ NSString * const TSInstallProgressNotification = @"TSInstallProgressNotification
 
 @implementation TSInstallationController
 
++ (void)performAppInstallFromFile:(NSString*)pathToIPA forceInstall:(BOOL)force completion:(void (^)(int, NSString*))completion
+{
+	dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^
+	{
+		NSString* log = nil;
+		int ret = [[TSApplicationsManager sharedInstance] installIpa:pathToIPA force:force log:&log];
+		NSLog(@"[OneInstaller] install returned %d", ret);
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (completion) completion(ret, log);
+		});
+	});
+}
+
 + (void)handleAppInstallFromFile:(NSString*)pathToIPA forceInstall:(BOOL)force completion:(void (^)(BOOL, NSError*))completionBlock
 {
-	dispatch_async(dispatch_get_main_queue(), ^
-	{
-		dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^
-		{
-			// Install IPA
-			NSString* log;
-			int ret = [[TSApplicationsManager sharedInstance] installIpa:pathToIPA force:force log:&log];
+	[self performAppInstallFromFile:pathToIPA forceInstall:force completion:^(int ret, NSString* log) {
+		[self presentAppInstallResult:ret log:log fromFile:pathToIPA completion:completionBlock];
+	}];
+}
 
-			NSError* error;
++ (void)presentAppInstallResult:(int)ret log:(NSString*)log fromFile:(NSString*)pathToIPA completion:(void (^)(BOOL, NSError*))completionBlock
+{
+			NSError* error = nil;
 			if(ret != 0)
 			{
 				error = [[TSApplicationsManager sharedInstance] errorForCode:ret];
@@ -30,9 +42,6 @@ NSString * const TSInstallProgressNotification = @"TSInstallProgressNotification
 
 			NSLog(@"installed app! ret:%d, error: %@", ret, error);
 
-			dispatch_async(dispatch_get_main_queue(), ^
-			{
-				{
 					if (ret == 0) {
 						// success
 						if(completionBlock) completionBlock(YES, nil);
@@ -96,10 +105,6 @@ NSString * const TSInstallProgressNotification = @"TSInstallProgressNotification
 
 						if(completionBlock) completionBlock(NO, error);
 					}
-				}
-			});
-		});
-	});
 }
 
 + (void)presentInstallationAlertIfEnabledForFile:(NSString*)pathToIPA isRemoteInstall:(BOOL)remoteInstall completion:(void (^)(BOOL, NSError*))completionBlock

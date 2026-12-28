@@ -193,19 +193,21 @@ struct TSAppsView: View {
     @State private var installDialog: TSInstallProgressDialog?
 
     private func startInstall(_ path: String) {
+        guard installDialog == nil else { return }
         presenter.confirm = nil
-        // Modal over the whole window once the sheet's dismiss animation ends.
+        let dialog = TSInstallProgressDialog()
+        installDialog = dialog
+        // Wait for the confirmation sheet to dismiss before presenting progress.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            let dialog = TSInstallProgressDialog()
-            self.installDialog = dialog
-            TSPresentationDelegate.present(dialog, animated: true, completion: nil)
-        }
-        TSInstallationController.handleAppInstall(fromFile: path, completion: { _, _ in
-            DispatchQueue.main.async {
-                self.installDialog?.dismiss(animated: true)
-                self.installDialog = nil
+            TSPresentationDelegate.present(dialog, animated: true) {
+                TSInstallationController.performAppInstall(fromFile: path, forceInstall: false) { ret, log in
+                    dialog.dismiss(animated: true) {
+                        self.installDialog = nil
+                        TSInstallationController.presentAppInstallResult(ret, log: log, fromFile: path, completion: nil)
+                    }
+                }
             }
-        })
+        }
     }
 
     private func pickIPA() {

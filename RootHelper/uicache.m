@@ -108,12 +108,20 @@ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
 		NSDictionary *entitlements = dumpEntitlementsFromBinaryAtPath(appExecutablePath);
 
 		NSString *appDataContainerID = appBundleID;
-		constructContainerizationForEntitlements(entitlements, &appDataContainerID);
-
-		MCMContainer *appDataContainer = [NSClassFromString(@"MCMAppDataContainer") containerWithIdentifier:appDataContainerID createIfNecessary:YES existed:nil error:nil];
-		if (!appDataContainer) {
-			NSLog(@"Error: no data container for %@", appDataContainerID);
-			return false;
+		BOOL requiresContainer = constructContainerizationForEntitlements(entitlements, &appDataContainerID);
+		if (requiresContainer) {
+			Class containerClass = NSClassFromString(@"MCMAppDataContainer");
+			NSError *containerError = nil;
+			MCMContainer *appDataContainer = [containerClass containerWithIdentifier:appDataContainerID createIfNecessary:YES existed:nil error:&containerError];
+			if (!appDataContainer) {
+				// Another process may have created the container during the request.
+				appDataContainer = [containerClass containerWithIdentifier:appDataContainerID createIfNecessary:NO existed:nil error:nil];
+			}
+			if (!appDataContainer) {
+				NSLog(@"Error: no data container for %@: %@", appDataContainerID, containerError);
+				fprintf(stderr, "Could not create data container for %s: %s\n", appDataContainerID.UTF8String, containerError.description.UTF8String ?: "no error returned");
+				return false;
+			}
 		}
 
 		if (![workspace respondsToSelector:@selector(_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:)]) {

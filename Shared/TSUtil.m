@@ -130,7 +130,10 @@ int spawnRoot(NSString* path, NSArray* args, NSString** stdOut, NSString** stdEr
 
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
-    posix_spawnattr_set_persona_np(&attr, 99, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE);
+    // Container registration is for the mobile user. Keep the helper's
+    // credentials at root while selecting the mobile persona for MCM.
+    uid_t persona = [path isEqualToString:rootHelperPath()] ? 501 : 99;
+    posix_spawnattr_set_persona_np(&attr, persona, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE);
     posix_spawnattr_set_persona_uid_np(&attr, 0);
     posix_spawnattr_set_persona_gid_np(&attr, 0);
 
