@@ -1538,6 +1538,16 @@ void cleanRestrictions(void)
 int MAIN_NAME(int argc, char *argv[], char *envp[])
 {
 	@autoreleasepool {
+		BOOL cli = argc > 0 && [[NSString stringWithUTF8String:argv[0]].lastPathComponent isEqualToString:@"oneinstaller"];
+		if (cli && (argc <= 1 || (argc == 2 &&
+		    (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "help") == 0)) ||
+		    (argc == 3 && (strcmp(argv[1], "help") == 0 || strcmp(argv[2], "--help") == 0 || strcmp(argv[2], "-h") == 0)))) {
+			int status = 0;
+			NSMutableArray *helpArgs = [NSMutableArray new];
+			for (int i = 1; i < argc; i++) [helpArgs addObject:[NSString stringWithUTF8String:argv[i]]];
+			oneInstallerCLIArguments(helpArgs, &status);
+			return status;
+		}
 		if(argc <= 1) return -1;
 
 		if(getuid() != 0)
@@ -1559,7 +1569,8 @@ int MAIN_NAME(int argc, char *argv[], char *envp[])
 			args = translated.mutableCopy;
 		}
 
-		NSLog(@"trollstorehelper invoked with arguments: %@", args);
+		if (!cli || getenv("ONEINSTALLER_VERBOSE"))
+			NSLog(@"trollstorehelper invoked with arguments: %@", args);
 
 		int ret = 0;
 		NSString* cmd = args.firstObject;

@@ -46,10 +46,19 @@ registration code as the GUI.
 oneinstaller install /path/to/App.ipa
 oneinstaller install https://example.com/App.ipa
 oneinstaller list
+oneinstaller list --json
 oneinstaller info com.example.app
 oneinstaller uninstall com.example.app
 oneinstaller --help
+oneinstaller help install
 ```
+
+In a terminal, `list` shows a colored table sorted by app name. Redirected
+output retains the tab-separated identifier, version and name columns.
+Use `list --plain` for those columns in a terminal, or `list --json` for
+structured records. `info --json <bundle-id>` returns one record.
+Set `NO_COLOR` to disable ANSI colors. Running without a command prints
+usage to standard error and exits with status 64.
 
 Install defaults to the GUI's custom method. Use `--installd` for the
 placeholder method and `--force` to replace a conflicting installation.
